@@ -12,6 +12,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request; if (req.method !== 'GET') return;
   const url = new URL(req.url); if (url.origin !== location.origin) return;
+  if (url.pathname.includes('/write/')) return; // 純寫 has its own service worker
   if (req.mode === 'navigate') {
     const isUp = /\/up\/?$/.test(url.pathname);
     e.respondWith(caches.match(isUp ? './up/' : './index.html').then(cached => {
