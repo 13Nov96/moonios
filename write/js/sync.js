@@ -1,9 +1,11 @@
 'use strict';
-/* 純寫 sync: end-to-end encrypted, one secret GitHub Gist per book */
+/* 純寫 sync: end-to-end encrypted. Backends: Dropbox (app folder, one folder per book) or GitHub (one secret Gist per book) */
 const API = 'https://api.github.com';
 const TAG = '[純寫] ';
+const DBX_KEY = 'mcvmptd1imx59lx';
+const DBX_API = 'https://api.dropboxapi.com', DBX_CT = 'https://content.dropboxapi.com';
 const PACK_MAX_ITEMS = 40, PACK_MAX_CHARS = 200000;
-const S = { tok: '', login: '', key: null, busy: false, state: 'off', err: '', last: 0 };
+const S = { kind: '', tok: '', login: '', key: null, busy: false, state: 'off', err: '', last: 0, dbx: null };
 
 /* ---------- crypto ---------- */
 const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
@@ -60,24 +62,159 @@ async function listGists() {
   return out;
 }
 
+/* ---------- Dropbox ---------- */
+const dbxRedirect = () => location.origin + location.pathname.replace(/index\.html$/, '');
+const b64url = u8 => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const dbxKey = async () => DBX_KEY || (await metaGet('dbxKey', '')) || '';
+async function dbxLogin() {
+  const key = await dbxKey(); if (!key) throw new Error('還沒設定 Dropbox App key');
+  const ver = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const ch = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver))));
+  localStorage.setItem('pw-dbx-ver', ver);
+  const q = new URLSearchParams({ client_id: key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', redirect_uri: dbxRedirect(), token_access_type: 'offline', state: 'pw' });
+  location.href = 'https://www.dropbox.com/oauth2/authorize?' + q;
+}
+async function dbxToken(params) {
+  const r = await fetch(DBX_API + '/oauth2/token', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: await dbxKey(), ...params }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error === 'invalid_grant' ? 'Dropbox 登入代碼失效，請重新登入' : 'Dropbox 登入失敗 ' + (j.error_description || j.error || r.status)); e.code = 'auth'; throw e; }
+  return j;
+}
+async function dbxExchange(code) { // returns cfg (without pass) or null when this browser has no verifier
+  const ver = localStorage.getItem('pw-dbx-ver'); if (!ver) return null;
+  const j = await dbxToken({ grant_type: 'authorization_code', code: code.trim(), code_verifier: ver, redirect_uri: dbxRedirect() });
+  localStorage.removeItem('pw-dbx-ver');
+  return { kind: 'dbx', rt: j.refresh_token, at: j.access_token, exp: now() + (j.expires_in || 14400) * 1000, acct: j.account_id };
+}
+async function dbxAuth(force) {
+  const d = S.dbx;
+  if (force || !d.at || d.exp - now() < 120e3) {
+    const j = await dbxToken({ grant_type: 'refresh_token', refresh_token: d.rt });
+    d.at = j.access_token; d.exp = now() + (j.expires_in || 14400) * 1000;
+    const c = await metaGet('sync', null); if (c && c.kind === 'dbx') await metaSet('sync', { ...c, at: d.at, exp: d.exp });
+  }
+  return 'Bearer ' + d.at;
+}
+const asciiJSON = o => JSON.stringify(o).replace(/[\u007f-￿]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+async function dbx(url, opt = {}, retried) { // opt: {arg, body, json, raw}
+  const h = { Authorization: await dbxAuth() };
+  if (opt.arg !== undefined) h['Dropbox-API-Arg'] = asciiJSON(opt.arg);
+  let body;
+  if (opt.json !== undefined) { h['Content-Type'] = 'application/json'; body = JSON.stringify(opt.json); }
+  else if (opt.body !== undefined) { h['Content-Type'] = 'application/octet-stream'; body = opt.body; }
+  const r = await fetch(url, { method: 'POST', cache: 'no-store', headers: h, body });
+  if (r.status === 401 && !retried) { await dbxAuth(true); return dbx(url, opt, true); }
+  if (r.status === 401) { const e = new Error('Dropbox 登入失效，請到設定重新登入'); e.code = 'auth'; throw e; }
+  if (r.status === 409) { let j = {}; try { j = await r.json(); } catch (x) {} const e = new Error('Dropbox：' + (j.error_summary || '衝突')); e.code = 409; e.sum = j.error_summary || ''; throw e; }
+  if (r.status === 429) { await sleep(2000); return dbx(url, opt, retried); }
+  if (!r.ok) throw new Error('Dropbox ' + r.status);
+  return opt.raw ? r : r.json();
+}
+async function dbxGet(path) { // -> {text, rev} | null
+  try {
+    const r = await dbx(DBX_CT + '/2/files/download', { arg: { path }, raw: true });
+    let rev = null; try { rev = JSON.parse(r.headers.get('Dropbox-API-Result') || 'null').rev; } catch (e) {}
+    const text = await r.text();
+    if (!rev) { try { rev = (await dbx(DBX_API + '/2/files/get_metadata', { json: { path } })).rev; } catch (e) {} }
+    return { text, rev };
+  } catch (e) { if (e.code === 409 && /not_found/.test(e.sum)) return null; throw e; }
+}
+async function dbxPut(path, text, mode) {
+  return dbx(DBX_CT + '/2/files/upload', { arg: { path, mode, autorename: false, mute: true }, body: new TextEncoder().encode(text) });
+}
+async function dbxListBooks() {
+  const out = []; let j;
+  try { j = await dbx(DBX_API + '/2/files/list_folder', { json: { path: '', recursive: false } }); }
+  catch (e) { if (e.code === 409 && /not_found/.test(e.sum)) return out; throw e; }
+  for (;;) {
+    for (const x of j.entries) if (x['.tag'] === 'folder' && /^[\w-]+$/.test(x.name)) out.push({ id: x.name });
+    if (!j.has_more) break;
+    j = await dbx(DBX_API + '/2/files/list_folder/continue', { json: { cursor: j.cursor } });
+  }
+  return out;
+}
+
+/* ---------- backends ---------- */
+const BE = {
+  gist: {
+    async open(book) {
+      const g = book.gistId ? await gh('/gists/' + book.gistId, { ok404: true }) : null;
+      if (book.gistId && !g) book.gistId = null;
+      return { exists: !!g, g, ver: g && g.history && g.history[0] ? g.history[0].version : null, read: n => g && g.files[n] ? fileText(g.files[n]) : null };
+    },
+    packName: p => 'p' + p + '.dat',
+    async write(h, nb, w) { // w: {book, packs:{name:text}, stale:[name]}
+      const files = { 'book.dat': { content: w.book } };
+      for (const n in w.packs) files[n] = { content: w.packs[n] };
+      for (const n of w.stale) if (!(n in files) && h.g && h.g.files[n]) files[n] = null;
+      if (h.g) {
+        const cm = await gh(`/gists/${h.g.id}/commits?per_page=1`);
+        if (cm[0] && h.ver && cm[0].version !== h.ver) return false;
+        await gh('/gists/' + h.g.id, { method: 'PATCH', body: { files } });
+      } else {
+        const ng = await gh('/gists', { method: 'POST', body: { description: TAG + nb.id, public: false, files } });
+        nb.gistId = ng.id;
+      }
+      return true;
+    },
+    async list() { return (await listGists()).map(g => ({ id: g.description.slice(TAG.length).trim(), gistId: g.id })); },
+    async remove(book) { if (book.gistId) await gh('/gists/' + book.gistId, { method: 'DELETE', ok404: true }); },
+    async first() { const gs = await listGists(); if (!gs.length) return { n: 0 }; const g = await gh('/gists/' + gs[0].id); return { n: gs.length, dat: await fileText(g.files['book.dat']) }; }
+  },
+  dbx: {
+    async open(book) {
+      const dir = '/' + book.id, f = await dbxGet(dir + '/book.dat');
+      return { exists: !!f, rev: f && f.rev, dat: f && f.text, read: async n => n === 'book.dat' ? (f && f.text) : ((await dbxGet(dir + '/' + n)) || {}).text ?? null };
+    },
+    packName: p => 'p' + p + '-' + uid().slice(0, 8) + '.dat',
+    async write(h, nb, w) {
+      const dir = '/' + nb.id;
+      for (const n in w.packs) await dbxPut(dir + '/' + n, w.packs[n], 'overwrite');
+      try { await dbxPut(dir + '/book.dat', w.book, h.exists && h.rev ? { '.tag': 'update', update: h.rev } : 'add'); }
+      catch (e) {
+        if (e.code === 409) { dbx(DBX_API + '/2/files/delete_batch', { json: { entries: Object.keys(w.packs).map(n => ({ path: dir + '/' + n })) } }).catch(() => {}); return false; }
+        throw e;
+      }
+      const st = w.stale.filter(n => !(n in w.packs));
+      if (st.length) dbx(DBX_API + '/2/files/delete_batch', { json: { entries: st.map(n => ({ path: dir + '/' + n })) } }).catch(() => {});
+      return true;
+    },
+    list: dbxListBooks,
+    async remove(book) { try { await dbx(DBX_API + '/2/files/delete_v2', { json: { path: '/' + book.id } }); } catch (e) { if (!(e.code === 409 && /not_found/.test(e.sum))) throw e; } },
+    async first() { const bs = await dbxListBooks(); for (const b of bs) { const f = await dbxGet('/' + b.id + '/book.dat'); if (f) return { n: bs.length, dat: f.text }; } return { n: 0 }; }
+  }
+};
+const be = () => BE[S.kind];
+
 /* ---------- setup ---------- */
 async function syncLoad() {
   const c = await metaGet('sync', null);
-  if (!c || !c.tok || !c.pass) { S.state = 'off'; return false; }
-  S.tok = c.tok; S.login = c.login; S.key = await deriveKey(c.pass, c.login); S.state = 'idle';
+  if (!c || !c.pass || !(c.tok || c.rt)) { S.state = 'off'; S.kind = ''; return false; }
+  if (c.kind === 'dbx') { S.kind = 'dbx'; S.dbx = { rt: c.rt, at: c.at, exp: c.exp || 0 }; S.login = 'Dropbox'; S.key = await deriveKey(c.pass, 'dbx:' + c.acct); }
+  else { S.kind = 'gist'; S.tok = c.tok; S.login = c.login; S.key = await deriveKey(c.pass, c.login); }
+  S.state = 'idle';
   return true;
 }
+async function verifyPass() { const f = await be().first(); if (f.dat) await dec(f.dat); return f.n; }
 async function syncSetup(tok, pass) {
   tok = tok.trim(); if (pass.length < 6) throw new Error('同步密語至少 6 個字');
   const login = await checkToken(tok);
-  S.tok = tok; S.login = login; S.key = await deriveKey(pass, login);
-  // verify against an existing book, if any
-  const gs = await listGists();
-  if (gs.length) { const g = await gh('/gists/' + gs[0].id); await dec(await fileText(g.files['book.dat'])); }
-  await metaSet('sync', { tok, pass, login });
-  S.state = 'idle'; return { login, books: gs.length };
+  const prev = { ...S };
+  Object.assign(S, { kind: 'gist', tok, login, key: await deriveKey(pass, login) });
+  let books; try { books = await verifyPass(); } catch (e) { Object.assign(S, prev); throw e; }
+  await metaSet('sync', { kind: 'gist', tok, pass, login });
+  S.state = 'idle'; return { login, books };
 }
-async function syncOff() { await metaSet('sync', null); Object.assign(S, { tok: '', login: '', key: null, state: 'off' }); }
+async function syncSetupDbx(cfg, pass) { // cfg from dbxExchange
+  if (pass.length < 6) throw new Error('同步密語至少 6 個字');
+  const prev = { ...S };
+  Object.assign(S, { kind: 'dbx', dbx: { rt: cfg.rt, at: cfg.at, exp: cfg.exp }, login: 'Dropbox', key: await deriveKey(pass, 'dbx:' + cfg.acct) });
+  let books; try { books = await verifyPass(); } catch (e) { Object.assign(S, prev); throw e; }
+  await metaSet('sync', { ...cfg, at: S.dbx.at, exp: S.dbx.exp, pass });
+  S.state = 'idle'; return { login: 'Dropbox', books };
+}
+async function syncRemoveBook(book) { if (S.key && be()) await be().remove(book); }
+async function syncOff() { await metaSet('sync', null); Object.assign(S, { kind: '', tok: '', login: '', key: null, dbx: null, state: 'off' }); }
 
 /* ---------- book sync ---------- */
 function assignPacks(items, rmap) {
@@ -93,12 +230,12 @@ function assignPacks(items, rmap) {
 }
 
 async function syncBook(book, onPulled) {
-  const t0 = now();
+  const t0 = now(), remoteOnly = book.remoteOnly; delete book.remoteOnly;
   for (let attempt = 0; attempt < 3; attempt++) {
-    let g = book.gistId ? await gh('/gists/' + book.gistId, { ok404: true }) : null;
-    if (book.gistId && !g) book.gistId = null;
-    const R = g ? await dec(await fileText(g.files['book.dat'])) : null;
-    const ver = g && g.history && g.history[0] ? g.history[0].version : null;
+    const B = be(), H = await B.open(book);
+    const R = H.exists ? await dec(await H.read('book.dat')) : null;
+    if (!R && remoteOnly) return { pulled: 0, conflicts: [] };
+    const pf = p => (R && R.pf && R.pf[p]) || 'p' + p + '.dat';
     const L = await itemsOf(book.id);
     const lmap = Object.fromEntries(L.map(x => [x.id, x]));
     const rmap = R ? Object.fromEntries(R.items.map(x => [x.id, x])) : {};
@@ -117,7 +254,7 @@ async function syncBook(book, onPulled) {
       if (!l || (r.h !== l.base && r.h !== hash(l.text))) need.add(r.p);
     }
     const rtext = {};
-    for (const p of need) { const f = g.files['p' + p + '.dat']; if (f) Object.assign(rtext, await dec(await fileText(f))); }
+    for (const p of need) { const t = await H.read(pf(p)); if (t) Object.assign(rtext, await dec(t)); }
 
     const out = [], pulled = [], conflicts = [];
     for (const id of new Set([...Object.keys(lmap), ...Object.keys(rmap)])) {
@@ -158,20 +295,14 @@ async function syncBook(book, onPulled) {
     const metaChanged = !R || JSON.stringify(RB) !== JSON.stringify({ ...R, items: R.items.map(x => ({ id: x.id, kind: x.kind, title: x.title, volId: x.volId || null, cat: x.cat || null, ext: x.ext || 'txt', ct: x.ct || 0, order: x.order, u: x.u || 0, del: x.del || 0, h: x.h, p: x.p })) });
 
     if (metaChanged || dirty.size) {
-      const files = { 'book.dat': { content: await enc(RB) } };
-      for (const p of dirty) {
-        const pk = {}; for (const it of out) if (!it.del && it.p === p) pk[it.id] = it.text;
-        files['p' + p + '.dat'] = Object.keys(pk).length ? { content: await enc(pk) } : (g && g.files['p' + p + '.dat'] ? null : undefined);
-        if (files['p' + p + '.dat'] === undefined) delete files['p' + p + '.dat'];
-      }
-      if (g) {
-        const cm = await gh(`/gists/${g.id}/commits?per_page=1`);
-        if (cm[0] && ver && cm[0].version !== ver) { await sleep(400); continue; } // someone wrote meanwhile; redo
-        await gh('/gists/' + g.id, { method: 'PATCH', body: { files } });
-      } else {
-        const ng = await gh('/gists', { method: 'POST', body: { description: TAG + book.id, public: false, files } });
-        nb.gistId = ng.id;
-      }
+      const packs = {}, npf = {};
+      const used = new Set(out.filter(it => !it.del).map(it => it.p));
+      for (const p of used) npf[p] = dirty.has(p) ? B.packName(p) : pf(p);
+      for (const p of dirty) if (used.has(p)) { const pk = {}; for (const it of out) if (!it.del && it.p === p) pk[it.id] = it.text; packs[npf[p]] = await enc(pk); }
+      const oldNames = R ? [...new Set(R.items.filter(x => !x.del && x.p != null).map(x => pf(x.p)))] : [];
+      const keep = new Set(Object.values(npf));
+      const ok = await B.write(H, nb, { book: await enc({ ...RB, pf: npf }), packs, stale: oldNames.filter(n => !keep.has(n)) });
+      if (!ok) { await sleep(400); continue; } // someone wrote meanwhile; redo
     }
 
     // save locally, without clobbering typing that happened during sync
@@ -200,14 +331,11 @@ async function syncAll(onPulled) {
   let conflicts = [];
   try {
     const local = await dbAll('books');
-    const known = new Set(local.map(b => b.gistId).filter(Boolean));
     for (const b of local) { const r = await syncBook(b, onPulled); conflicts.push(...(r.conflicts || [])); }
     // remote books not yet on this device
-    for (const g of await listGists()) {
-      if (known.has(g.id)) continue;
-      const id = g.description.slice(TAG.length).trim();
-      if (local.some(b => b.id === id)) continue;
-      const b = { id, title: '…', color: '#6b7a8f', u: 0, vu: 0, vols: [], gistId: g.id, created: now() };
+    for (const rb of await be().list()) {
+      if (local.some(b => b.id === rb.id || (rb.gistId && b.gistId === rb.gistId))) continue;
+      const b = { id: rb.id, title: '…', color: '#6b7a8f', u: 0, vu: 0, vols: [], created: now(), remoteOnly: true, ...(rb.gistId ? { gistId: rb.gistId } : {}) };
       await syncBook(b, onPulled);
     }
     S.state = 'idle'; S.last = now(); await metaSet('lastSync', S.last);

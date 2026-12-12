@@ -1075,7 +1075,7 @@ async function openBin(only) {
       if (t.dataset.xb) {
         const x = await dbGet('books', t.dataset.xb);
         if (!(await confirmBox('永久刪除「' + x.title + '」', '本機與雲端都會刪除，無法復原。', '永久刪除', 'warn'))) return;
-        if (x.gistId && S.tok) { try { await gh('/gists/' + x.gistId, { method: 'DELETE', ok404: true }); } catch (er) { return toast('雲端刪除失敗：' + er.message); } }
+        if (S.state !== 'off') { try { await syncRemoveBook(x); } catch (er) { return toast('雲端刪除失敗：' + er.message); } }
         for (const it of await itemsOf(x.id)) { for (const h of await dbIdx('hist', 'itemId', it.id)) await dbDel('hist', h.id); await dbDel('items', it.id); }
         await dbDel('books', x.id); toast('已永久刪除');
       }
@@ -1100,27 +1100,68 @@ async function restore() {
 }
 
 /* ================= sync ================= */
-function syncSheet() {
+async function syncSheet(opt = {}) {
   const link = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('純寫同步');
+  const pend = await metaGet('dbxPending', null), needKey = !(await dbxKey());
   dlg('雲端同步', body => {
     const on = S.state !== 'off';
-    body.innerHTML = (on ? `<div class="grp"><div class="r"><span class="l">GitHub：${esc(S.login)}<small>${S.last ? '上次同步 ' + fmtMD(S.last) : '尚未同步'}${S.err ? ' · ' + esc(S.err) : ''}</small></span><button class="btn pri" id="syNow">立即同步</button></div></div><div class="gt">重新設定</div>` : '') +
-      `<p class="note">每台裝置做一次。內容會先在裝置上用「同步密語」加密，再存到你 GitHub 帳號的私密 Gist，GitHub 和其他人都看不到內容。</p>
-      <div class="fld"><label>1. 建立 GitHub 金鑰</label><a class="btn" href="${link}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--acc)">開啟 GitHub 建立金鑰 ↗</a><p class="gn">已預先勾好「gist」權限。Expiration 選 No expiration，按最下方 Generate token，複製 ghp_ 開頭那串。其他裝置可以沿用同一串。</p></div>
-      <div class="fld"><label>2. 貼上金鑰</label><input id="syTok" placeholder="ghp_…" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      <div class="fld"><label>3. 同步密語（每台裝置輸入一樣的）</label><input id="syPass" type="password" placeholder="至少 6 個字" autocomplete="new-password"><p class="gn">忘記密語就解不開雲端資料（本機資料不受影響），建議記在密碼管理器。</p></div>
-      <button class="btn pri" id="syGo" style="width:100%">連線並同步</button><p class="note" id="syMsg" style="text-align:center"></p>
-      ${on ? '<button class="btn warn" id="syOff" style="width:100%;margin-top:10px">在這台裝置關閉同步</button>' : ''}`;
+    const passF = id => `<div class="fld"><label>同步密語（每台裝置輸入一樣的）</label><input id="${id}" type="password" placeholder="至少 6 個字" autocomplete="new-password"><p class="gn">內容會先用密語加密再上傳。忘記密語就解不開雲端資料（本機資料不受影響），建議記在密碼管理器。</p></div>`;
+    let h = '';
+    if (on) h += `<div class="grp"><div class="r"><span class="l">${S.kind === 'dbx' ? 'Dropbox' : 'GitHub：' + esc(S.login)}<small>${S.last ? '上次同步 ' + fmtMD(S.last) : '尚未同步'}${S.err ? ' · ' + esc(S.err) : ''}</small></span><button class="btn pri" id="syNow">立即同步</button></div></div>`;
+    if (opt.code) h += `<p class="note">這個視窗拿不到登入資料。請複製下面的代碼，回到主畫面的純寫：設定 → 雲端同步 → 貼上登入代碼。</p><div class="fld"><input id="syCodeShow" value="${esc(opt.code)}" readonly></div><button class="btn pri" id="syCopy" style="width:100%">複製代碼</button>`;
+    else if (pend) h += `<div class="gt">Dropbox 已登入，最後一步</div>${passF('syDPass')}<button class="btn pri" id="syDGo" style="width:100%">完成並同步</button><p class="note" id="syMsg" style="text-align:center"></p>`;
+    else {
+      h += `<div class="gt">${on ? '改用 Dropbox' : 'Dropbox'}</div><p class="note">每台裝置登入一次。資料存在你 Dropbox 的「應用程式／純寫」資料夾，先加密再上傳。</p>` +
+        (needKey ? `<div class="fld"><label>Dropbox App key</label><input id="syKey" placeholder="App key" autocomplete="off" autocapitalize="off" spellcheck="false"></div>` : '') +
+        `<button class="btn pri" id="syDbx" style="width:100%">用 Dropbox 登入</button>
+        <details style="margin-top:10px"><summary class="note">從主畫面 App 登入後沒有回來？</summary><div class="fld"><label>貼上登入代碼</label><input id="syCode" placeholder="代碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="btn" id="syCodeGo" style="width:100%">送出代碼</button></details>
+        <p class="note" id="syMsg" style="text-align:center"></p>
+        <details style="margin-top:14px"><summary class="note">用 GitHub 同步（舊方式）</summary>
+        <div class="fld"><label>1. 建立 GitHub 金鑰</label><a class="btn" href="${link}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--acc)">開啟 GitHub 建立金鑰 ↗</a><p class="gn">已預先勾好「gist」權限。Expiration 選 No expiration，按最下方 Generate token，複製 ghp_ 開頭那串。</p></div>
+        <div class="fld"><label>2. 貼上金鑰</label><input id="syTok" placeholder="ghp_…" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        ${passF('syPass')}<button class="btn" id="syGo" style="width:100%">用 GitHub 連線</button></details>`;
+    }
+    if (on && !opt.code) h += '<button class="btn warn" id="syOff" style="width:100%;margin-top:14px">在這台裝置關閉同步</button>';
+    body.innerHTML = h;
+    const msg = t => { const m = $('#syMsg'); if (m) m.textContent = t; };
+    const fin = r => { closeSheet(); toast(`已連上 ${r.login}${r.books ? `，雲端有 ${r.books} 本作品` : ''}`); return runSync(true); };
     body.onclick = async e => {
       if (e.target.closest('#syNow')) { closeSheet(); return runSync(true); }
-      if (e.target.closest('#syOff')) { if (await confirmBox('關閉同步', '這台裝置的資料保留，只是不再上傳下載。雲端資料不受影響。', '關閉')) { await syncOff(); syncUI(); toast('已關閉同步'); } return; }
+      if (e.target.closest('#syCopy')) return copyText(opt.code);
+      if (e.target.closest('#syOff')) { if (await confirmBox('關閉同步', '這台裝置的資料保留，只是不再上傳下載。雲端資料不受影響。', '關閉')) { await syncOff(); syncUI(); toast('已關閉同步'); closeSheet(); } return; }
+      if (e.target.closest('#syDbx')) {
+        const k = $('#syKey'); if (k) { if (!k.value.trim()) return msg('請先貼上 App key'); await metaSet('dbxKey', k.value.trim()); }
+        await flush(); await saveTitle();
+        try { await dbxLogin(); } catch (er) { msg(er.message); } return;
+      }
+      if (e.target.closest('#syCodeGo')) {
+        msg('登入中…');
+        try { const cfg = await dbxExchange($('#syCode').value); if (!cfg) return msg('請先在這裡按「用 Dropbox 登入」再貼代碼'); await metaSet('dbxPending', cfg); closeSheet(); syncSheet(); }
+        catch (er) { msg(er.message || String(er)); } return;
+      }
+      if (e.target.closest('#syDGo')) {
+        msg('連線中…');
+        try { const r = await syncSetupDbx(pend, $('#syDPass').value); await metaSet('dbxPending', null); await fin(r); }
+        catch (er) { msg(er.message || String(er)); } return;
+      }
       if (e.target.closest('#syGo')) {
-        const m = $('#syMsg'); m.textContent = '連線中…';
-        try { const r = await syncSetup($('#syTok').value, $('#syPass').value); m.textContent = `已連上 ${r.login}${r.books ? `，雲端有 ${r.books} 本作品` : ''}`; closeSheet(); await runSync(true); }
-        catch (er) { m.textContent = er.message || String(er); }
+        msg('連線中…');
+        try { await fin(await syncSetup($('#syTok').value, $('#syPass').value)); }
+        catch (er) { msg(er.message || String(er)); }
       }
     };
   });
+}
+async function dbxCallback() {
+  const q = new URLSearchParams(location.search), code = q.get('code');
+  if (!code && !q.get('error')) return;
+  history.replaceState(null, '', location.pathname);
+  if (!code) return toast('已取消 Dropbox 登入');
+  try {
+    const cfg = await dbxExchange(code);
+    if (!cfg) return syncSheet({ code });
+    await metaSet('dbxPending', cfg); syncSheet();
+  } catch (e) { toast(e.message || String(e), 4000); }
 }
 function syncUI() {
   const b = $('#btnCloud'); if (!b) return;
@@ -1231,5 +1272,6 @@ async function pinMenu(has) {
   const b = books.find(x => x.id === lb) || books[0];
   if (b) await openBook(b.id); else { $('#bkName').textContent = '純寫'; showEmpty(true, 'nobook'); }
   if (hasPin) await lockIfNeeded();
+  await dbxCallback();
   if (S.state !== 'off') runSync();
 })();
