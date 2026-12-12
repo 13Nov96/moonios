@@ -107,7 +107,11 @@ async function dbx(url, opt = {}, retried) { // opt: {arg, body, json, raw}
   if (r.status === 401) { const e = new Error('Dropbox 登入失效，請到設定重新登入'); e.code = 'auth'; throw e; }
   if (r.status === 409) { let j = {}; try { j = await r.json(); } catch (x) {} const e = new Error('Dropbox：' + (j.error_summary || '衝突')); e.code = 409; e.sum = j.error_summary || ''; throw e; }
   if (r.status === 429) { await sleep(2000); return dbx(url, opt, retried); }
-  if (!r.ok) throw new Error('Dropbox ' + r.status);
+  if (!r.ok) {
+    let t = ''; try { t = await r.text(); } catch (x) {}
+    if (/scope/i.test(t)) { const e = new Error('Dropbox 權限不足：到 Dropbox App 的 Permissions 勾 files.content.read 和 files.content.write，按 Submit，再重新登入'); e.code = 'scope'; throw e; }
+    throw new Error(('Dropbox ' + r.status + ' ' + t.replace(/\s+/g, ' ').slice(0, 160)).trim());
+  }
   return opt.raw ? r : r.json();
 }
 async function dbxGet(path) { // -> {text, rev} | null

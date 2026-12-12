@@ -1109,7 +1109,7 @@ async function syncSheet(opt = {}) {
     let h = '';
     if (on) h += `<div class="grp"><div class="r"><span class="l">${S.kind === 'dbx' ? 'Dropbox' : 'GitHub：' + esc(S.login)}<small>${S.last ? '上次同步 ' + fmtMD(S.last) : '尚未同步'}${S.err ? ' · ' + esc(S.err) : ''}</small></span><button class="btn pri" id="syNow">立即同步</button></div></div>`;
     if (opt.code) h += `<p class="note">這個視窗拿不到登入資料。請複製下面的代碼，回到主畫面的純寫：設定 → 雲端同步 → 貼上登入代碼。</p><div class="fld"><input id="syCodeShow" value="${esc(opt.code)}" readonly></div><button class="btn pri" id="syCopy" style="width:100%">複製代碼</button>`;
-    else if (pend) h += `<div class="gt">Dropbox 已登入，最後一步</div>${passF('syDPass')}<button class="btn pri" id="syDGo" style="width:100%">完成並同步</button><p class="note" id="syMsg" style="text-align:center"></p>`;
+    else if (pend) h += `<div class="gt">Dropbox 已登入，最後一步</div>${passF('syDPass')}<button class="btn pri" id="syDGo" style="width:100%">完成並同步</button><p class="note" id="syMsg" style="text-align:center"></p><button class="btn" id="syDbx" style="width:100%;margin-top:10px">重新登入 Dropbox</button>`;
     else {
       h += `<div class="gt">${on ? '改用 Dropbox' : 'Dropbox'}</div><p class="note">每台裝置登入一次。資料存在你 Dropbox 的「應用程式／純寫」資料夾，先加密再上傳。</p>` +
         (needKey ? `<div class="fld"><label>Dropbox App key</label><input id="syKey" placeholder="App key" autocomplete="off" autocapitalize="off" spellcheck="false"></div>` : '') +
@@ -1131,7 +1131,7 @@ async function syncSheet(opt = {}) {
       if (e.target.closest('#syOff')) { if (await confirmBox('關閉同步', '這台裝置的資料保留，只是不再上傳下載。雲端資料不受影響。', '關閉')) { await syncOff(); syncUI(); toast('已關閉同步'); closeSheet(); } return; }
       if (e.target.closest('#syDbx')) {
         const k = $('#syKey'); if (k) { if (!k.value.trim()) return msg('請先貼上 App key'); await metaSet('dbxKey', k.value.trim()); }
-        await flush(); await saveTitle();
+        await flush(); await saveTitle(); await metaSet('dbxPending', null);
         try { await dbxLogin(); } catch (er) { msg(er.message); } return;
       }
       if (e.target.closest('#syCodeGo')) {
@@ -1142,7 +1142,7 @@ async function syncSheet(opt = {}) {
       if (e.target.closest('#syDGo')) {
         msg('連線中…');
         try { const r = await syncSetupDbx(pend, $('#syDPass').value); await metaSet('dbxPending', null); await fin(r); }
-        catch (er) { msg(er.message || String(er)); } return;
+        catch (er) { msg(er.message || String(er)); if (er.code === 'scope' || er.code === 'auth') await metaSet('dbxPending', null); } return;
       }
       if (e.target.closest('#syGo')) {
         msg('連線中…');

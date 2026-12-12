@@ -1,6 +1,6 @@
-const V = 'purewrite-v3';
-const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png', './app.css?v=3',
-  './js/core.js?v=3', './js/sync.js?v=3', './js/import.js?v=3', './js/app.js?v=3', '../vendor/jszip.min.js'];
+const V = 'purewrite-v4';
+const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png', './app.css?v=4',
+  './js/core.js?v=4', './js/sync.js?v=4', './js/import.js?v=4', './js/app.js?v=4', '../vendor/jszip.min.js'];
 const LAZY = /\/vendor\/(jszip\.min\.js|sql-wasm\.(js|wasm)|opencc-full\.js)$/;
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => Promise.all(ASSETS.map(a => c.add(new Request(a, { cache: 'reload' })).catch(err => console.warn('precache', a, err))))).then(() => self.skipWaiting()));
