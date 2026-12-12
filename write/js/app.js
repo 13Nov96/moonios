@@ -1124,7 +1124,13 @@ async function syncSheet(opt = {}) {
     if (on && !opt.code) h += '<button class="btn warn" id="syOff" style="width:100%;margin-top:14px">在這台裝置關閉同步</button>';
     body.innerHTML = h;
     const msg = t => { const m = $('#syMsg'); if (m) m.textContent = t; };
-    const fin = r => { closeSheet(); toast(`已連上 ${r.login}${r.books ? `，雲端有 ${r.books} 本作品` : ''}`); return runSync(true); };
+    const fin = async r => {
+      closeSheet(); const n0 = (await liveBooks()).length;
+      await runSync(); if (S.state !== 'idle') return toast(S.err || '同步失敗', 5000);
+      const n = (await liveBooks()).length;
+      if (!n0 && !r.books) return confirmBox('這裡沒有作品', '這個純寫和雲端都沒有作品。妳的作品可能在另一個地方打開的純寫（例如主畫面 App 或 Safari）。請到有作品的那個純寫登入，作品就會上傳。', '知道了');
+      toast(`已同步 ${n} 本作品${n0 ? '，本機作品已上傳' : ''}`, 4000);
+    };
     body.onclick = async e => {
       if (e.target.closest('#syNow')) { closeSheet(); return runSync(true); }
       if (e.target.closest('#syCopy')) return copyText(opt.code);
@@ -1132,7 +1138,7 @@ async function syncSheet(opt = {}) {
       if (e.target.closest('#syDbx')) {
         const k = $('#syKey'); if (k) { if (!k.value.trim()) return msg('請先貼上 App key'); await metaSet('dbxKey', k.value.trim()); }
         await flush(); await saveTitle(); await metaSet('dbxPending', null);
-        try { if ((await dbxLogin(isStandalone())) === 'paste') { closeSheet(); syncSheet({ paste: true }); } } catch (er) { msg(er.message); } return;
+        try { if ((await dbxLogin(true)) === 'paste') { closeSheet(); syncSheet({ paste: true }); } } catch (er) { msg(er.message); } return;
       }
       if (e.target.closest('#syCodeGo')) {
         msg('登入中…');
