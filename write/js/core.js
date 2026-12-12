@@ -19,6 +19,16 @@ function countWords(s) {
   return cjk + latin;
 }
 const countChars = s => (s || '').replace(/\s/g, '').length;
+// 純純寫作的三種字數算法：p 不計空格換行（預設）、a 計所有符號、n 不計標點空格換行
+const LATIN = /[A-Za-z0-9À-ɏ]+(?:['’.-][A-Za-z0-9À-ɏ]+)*/g;
+function countBy(s, mode) {
+  if (!s) return 0;
+  if (mode === 'n') return countWords(s);
+  const rest = s.replace(CJK, ' ').replace(LATIN, w => ' \u0001 ');
+  const cjk = (s.match(CJK) || []).length, words = (rest.match(/\u0001/g) || []).length;
+  const sym = rest.replace(/[\u0001]/g, '').replace(/\s/g, '').length;
+  return cjk + words + sym + (mode === 'a' ? (s.match(/[ \t　]/g) || []).length : 0);
+}
 
 /* ---------- hash (FNV-1a 53-bit-ish, stable) ---------- */
 function hash(s) {
@@ -50,6 +60,74 @@ function tidy(s, indent, space) {
   return t.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
+
+/* ---------- one-tap format (一鍵排版) ---------- */
+const CJKC = '[一-鿿㐀-䶿぀-ヿ]';
+function fullPunct(s) {
+  const map = { ',': '，', '?': '？', '!': '！', ':': '：', ';': '；', '(': '（', ')': '）' };
+  return s.replace(new RegExp('(' + CJKC + '|[，。？！」』）])([,?!:;])', 'g'), (m, a, p) => a + map[p])
+    .replace(new RegExp('(' + CJKC + ')\\.(?=\\s|$|' + CJKC + ')', 'gm'), '$1。')
+    .replace(new RegExp('\\((?=' + CJKC + ')', 'g'), '（').replace(new RegExp('(' + CJKC + ')\\)', 'g'), '$1）')
+    .replace(/\.{3,}|。{3,}|…(?!…)/g, '……').replace(/……+/g, '……').replace(/-{2,}|—(?!—)/g, '——').replace(/——+/g, '——');
+}
+// o: {indent:'add'|'none'|'keep', blank:0|1, trim:bool, space:bool, punct:bool}
+function formatText(s, o) {
+  let ls = (s || '').replace(/\r\n?/g, '\n').split('\n');
+  if (o.trim !== false) ls = ls.map(l => l.replace(/[ \t　]+$/g, ''));
+  ls = ls.filter(l => l.replace(/[ \t　]/g, '') !== '');
+  ls = ls.map(l => {
+    let b = o.indent === 'keep' ? l : l.replace(/^[ \t　]+/, '');
+    if (o.punct) b = fullPunct(b);
+    if (o.space) b = cjkSpace(b);
+    return (o.indent === 'add' ? '　　' : '') + b;
+  });
+  return ls.join(o.blank ? '\n\n' : '\n');
+}
+
+/* ---------- ordering helpers ---------- */
+const CNUM = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+function cnNum(t) { // 一百二十三 → 123
+  if (/^[0-9０-９]+$/.test(t)) return +t.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  let n = 0, sec = 0, cur = 0;
+  for (const c of t) {
+    if (c in CNUM) cur = CNUM[c];
+    else if (c === '十') { sec += (cur || 1) * 10; cur = 0; }
+    else if (c === '百') { sec += (cur || 1) * 100; cur = 0; }
+    else if (c === '千') { sec += (cur || 1) * 1000; cur = 0; }
+    else if (c === '萬' || c === '万') { n += (sec + cur) * 1e4; sec = 0; cur = 0; }
+    else return NaN;
+  }
+  return n + sec + cur;
+}
+function orderKey(name) { // leading number or 第X章 → number, else null
+  const s = String(name || '').trim();
+  let m = s.match(/^([0-9０-９]+)/); if (m) return cnNum(m[1]);
+  m = s.match(/^第\s*([0-9０-９零〇一二两兩三四五六七八九十百千萬万]+)\s*[章回節节卷部集篇幕]/); if (m) return cnNum(m[1]);
+  return null;
+}
+function smartSort(arr, nameOf) { // keep original order unless most names carry a number
+  const keys = arr.map(x => orderKey(nameOf(x)));
+  if (arr.length < 2 || keys.filter(k => k != null && !isNaN(k)).length < arr.length * 0.8) return arr.slice();
+  return arr.map((x, i) => ({ x, i, k: keys[i] })).sort((a, b) => ((a.k ?? 1e15) - (b.k ?? 1e15)) || a.i - b.i).map(o => o.x);
+}
+
+/* ---------- paragraph diff (LCS) ---------- */
+function diffLines(a, b) {
+  const A = (a || '').split('\n'), B = (b || '').split('\n');
+  let s = 0; while (s < A.length && s < B.length && A[s] === B[s]) s++;
+  let e = 0; while (e < A.length - s && e < B.length - s && A[A.length - 1 - e] === B[B.length - 1 - e]) e++;
+  const a2 = A.slice(s, A.length - e), b2 = B.slice(s, B.length - e), out = A.slice(0, s).map(t => [0, t]);
+  if (a2.length * b2.length > 4e6) { a2.forEach(t => out.push([-1, t])); b2.forEach(t => out.push([1, t])); }
+  else {
+    const n = a2.length, m = b2.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a2[i] === b2[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n && j < m) { if (a2[i] === b2[j]) { out.push([0, a2[i]]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) out.push([-1, a2[i++]]); else out.push([1, b2[j++]]); }
+    while (i < n) out.push([-1, a2[i++]]); while (j < m) out.push([1, b2[j++]]);
+  }
+  return out.concat(A.slice(A.length - e).map(t => [0, t]));
+}
+
 /* ---------- 3-way merge decision (pure) ---------- */
 // l: local item or null, r: remote meta or null, base: last synced hash
 // returns 'keep' | 'pull' | 'push' | 'conflict' | 'none'
@@ -64,7 +142,7 @@ function decideText(lh, rh, base, hasL, hasR) {
 }
 function mergeMeta(l, r) { // last-writer-wins on structural fields by u
   if (!l) return { ...r }; if (!r) return { ...l };
-  return (r.u || 0) > (l.u || 0) ? { ...l, title: r.title, volId: r.volId, cat: r.cat, order: r.order, kind: r.kind, del: r.del, u: r.u } : { ...l };
+  return (r.u || 0) > (l.u || 0) ? { ...l, title: r.title, volId: r.volId, cat: r.cat, order: r.order, kind: r.kind, ext: r.ext || l.ext, ct: r.ct || l.ct, del: r.del, u: r.u } : { ...l };
 }
 
 /* ---------- IndexedDB ---------- */
@@ -115,4 +193,4 @@ async function snap(it, why) {
   for (const h of hs.slice(149)) await dbDel('hist', h.id);
 }
 
-if (typeof module !== 'undefined') module.exports = { countWords, countChars, hash, splitChapters, cjkSpace, tidy, decideText, mergeMeta, today };
+if (typeof module !== 'undefined') module.exports = { formatText, fullPunct, countBy, cnNum, orderKey, smartSort, diffLines, countWords, countChars, hash, splitChapters, cjkSpace, tidy, decideText, mergeMeta, today };

@@ -1,6 +1,7 @@
-const V = 'purewrite-v1';
-const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png',
-  './js/core.js?v=1', './js/sync.js?v=1', './js/app.js?v=1', '../vendor/jszip.min.js'];
+const V = 'purewrite-v2';
+const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png', './app.css?v=2',
+  './js/core.js?v=2', './js/sync.js?v=2', './js/import.js?v=2', './js/app.js?v=2', '../vendor/jszip.min.js'];
+const LAZY = /\/vendor\/(jszip\.min\.js|sql-wasm\.(js|wasm)|opencc-full\.js)$/;
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => Promise.all(ASSETS.map(a => c.add(new Request(a, { cache: 'reload' })).catch(err => console.warn('precache', a, err))))).then(() => self.skipWaiting()));
 });
@@ -11,7 +12,7 @@ self.addEventListener('fetch', e => {
   const req = e.request; if (req.method !== 'GET') return;
   const url = new URL(req.url); if (url.origin !== location.origin) return;
   const base = new URL('./', self.registration.scope).pathname;
-  if (!url.pathname.startsWith(base) && !url.pathname.endsWith('/vendor/jszip.min.js')) return;
+  if (!url.pathname.startsWith(base) && !LAZY.test(url.pathname)) return;
   if (req.mode === 'navigate') {
     e.respondWith(caches.match('./index.html').then(cached => {
       const net = fetch(req).then(r => { if (r.ok) { const cp = r.clone(); caches.open(V).then(c => c.put('./index.html', cp)); } return r; }).catch(() => cached);

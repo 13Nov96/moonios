@@ -134,7 +134,7 @@ async function syncBook(book, onPulled) {
         m.text = rtext[id]; m.tu = Math.max(r.u || 0, now()); pulled.push(id);
       } else if (d === 'conflict') {
         await snap(l, '衝突前本機版');
-        const cp = { id: uid(), bookId: book.id, kind: m.kind, cat: m.cat, title: (m.title || '') + '（雲端衝突版）', volId: m.volId, order: (m.order || 0) + 0.5, u: now(), tu: now(), del: 0, base: null, text: rtext[id] ?? '', p: null };
+        const cp = { id: uid(), bookId: book.id, kind: m.kind, cat: m.cat, ext: m.ext, ct: now(), title: (m.title || '') + '（雲端衝突版）', volId: m.volId, order: (m.order || 0) + 0.5, u: now(), tu: now(), del: 0, base: null, text: rtext[id] ?? '', p: null };
         out.push(cp); conflicts.push(cp.title);
         m.text = l.text;
       } else m.text = l ? l.text : '';
@@ -153,9 +153,9 @@ async function syncBook(book, onPulled) {
       if (!it.del && (!r || r.del || r.h !== it.h || r.p !== it.p)) dirty.add(it.p);
       if (r && !r.del && r.p != null && (it.del || r.p !== it.p)) dirty.add(r.p);
     }
-    const metaOut = out.map(it => ({ id: it.id, kind: it.kind, title: it.title, volId: it.volId || null, cat: it.cat || null, order: it.order, u: it.u || 0, del: it.del || 0, h: it.h, p: it.del ? null : it.p }));
+    const metaOut = out.map(it => ({ id: it.id, kind: it.kind, title: it.title, volId: it.volId || null, cat: it.cat || null, ext: it.ext || 'txt', ct: it.ct || 0, order: it.order, u: it.u || 0, del: it.del || 0, h: it.h, p: it.del ? null : it.p }));
     const RB = { v: 1, id: book.id, title: nb.title, color: nb.color, goal: nb.goal || 0, del: nb.del || 0, u: nb.u || 0, vols: nb.vols || [], vu: nb.vu || 0, items: metaOut };
-    const metaChanged = !R || JSON.stringify(RB) !== JSON.stringify({ ...R, items: R.items.map(x => ({ id: x.id, kind: x.kind, title: x.title, volId: x.volId || null, cat: x.cat || null, order: x.order, u: x.u || 0, del: x.del || 0, h: x.h, p: x.p })) });
+    const metaChanged = !R || JSON.stringify(RB) !== JSON.stringify({ ...R, items: R.items.map(x => ({ id: x.id, kind: x.kind, title: x.title, volId: x.volId || null, cat: x.cat || null, ext: x.ext || 'txt', ct: x.ct || 0, order: x.order, u: x.u || 0, del: x.del || 0, h: x.h, p: x.p })) });
 
     if (metaChanged || dirty.size) {
       const files = { 'book.dat': { content: await enc(RB) } };
