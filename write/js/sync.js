@@ -66,13 +66,16 @@ async function listGists() {
 const dbxRedirect = () => location.origin + location.pathname.replace(/index\.html$/, '');
 const b64url = u8 => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const dbxKey = async () => DBX_KEY || (await metaGet('dbxKey', '')) || '';
-async function dbxLogin() {
+const isStandalone = () => { try { return !!(navigator.standalone || matchMedia('(display-mode: standalone)').matches); } catch (e) { return false; } };
+async function dbxLogin(paste) { // paste: open Dropbox in a new window and copy the code back (home-screen app keeps its own storage)
   const key = await dbxKey(); if (!key) throw new Error('還沒設定 Dropbox App key');
   const ver = b64url(crypto.getRandomValues(new Uint8Array(48)));
   const ch = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver))));
-  localStorage.setItem('pw-dbx-ver', ver);
-  const q = new URLSearchParams({ client_id: key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', redirect_uri: dbxRedirect(), token_access_type: 'offline', state: 'pw' });
-  location.href = 'https://www.dropbox.com/oauth2/authorize?' + q;
+  localStorage.setItem('pw-dbx-ver', ver); localStorage.setItem('pw-dbx-mode', paste ? 'paste' : 'redirect');
+  const q = new URLSearchParams({ client_id: key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', token_access_type: 'offline', ...(paste ? {} : { redirect_uri: dbxRedirect(), state: 'pw' }) });
+  const url = 'https://www.dropbox.com/oauth2/authorize?' + q;
+  if (paste) { window.open(url, '_blank'); return 'paste'; }
+  location.href = url; return 'redirect';
 }
 async function dbxToken(params) {
   const r = await fetch(DBX_API + '/oauth2/token', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: await dbxKey(), ...params }) });
@@ -82,8 +85,9 @@ async function dbxToken(params) {
 }
 async function dbxExchange(code) { // returns cfg (without pass) or null when this browser has no verifier
   const ver = localStorage.getItem('pw-dbx-ver'); if (!ver) return null;
-  const j = await dbxToken({ grant_type: 'authorization_code', code: code.trim(), code_verifier: ver, redirect_uri: dbxRedirect() });
-  localStorage.removeItem('pw-dbx-ver');
+  const paste = localStorage.getItem('pw-dbx-mode') === 'paste';
+  const j = await dbxToken({ grant_type: 'authorization_code', code: code.trim(), code_verifier: ver, ...(paste ? {} : { redirect_uri: dbxRedirect() }) });
+  localStorage.removeItem('pw-dbx-ver'); localStorage.removeItem('pw-dbx-mode');
   return { kind: 'dbx', rt: j.refresh_token, at: j.access_token, exp: now() + (j.expires_in || 14400) * 1000, acct: j.account_id };
 }
 async function dbxAuth(force) {

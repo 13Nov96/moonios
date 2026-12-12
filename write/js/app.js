@@ -1114,7 +1114,7 @@ async function syncSheet(opt = {}) {
       h += `<div class="gt">${on ? '改用 Dropbox' : 'Dropbox'}</div><p class="note">每台裝置登入一次。資料存在你 Dropbox 的「應用程式／純寫」資料夾，先加密再上傳。</p>` +
         (needKey ? `<div class="fld"><label>Dropbox App key</label><input id="syKey" placeholder="App key" autocomplete="off" autocapitalize="off" spellcheck="false"></div>` : '') +
         `<button class="btn pri" id="syDbx" style="width:100%">用 Dropbox 登入</button>
-        <details style="margin-top:10px"><summary class="note">從主畫面 App 登入後沒有回來？</summary><div class="fld"><label>貼上登入代碼</label><input id="syCode" placeholder="代碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="btn" id="syCodeGo" style="width:100%">送出代碼</button></details>
+        <details id="syPaste" style="margin-top:10px"${opt.paste ? ' open' : ''}><summary class="note">${opt.paste ? '在 Dropbox 頁面按「允許」，複製代碼回來貼上' : '已有登入代碼？'}</summary><div class="fld"><label>貼上登入代碼</label><input id="syCode" placeholder="代碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="btn pri" id="syCodeGo" style="width:100%">送出代碼</button></details>
         <p class="note" id="syMsg" style="text-align:center"></p>
         <details style="margin-top:14px"><summary class="note">用 GitHub 同步（舊方式）</summary>
         <div class="fld"><label>1. 建立 GitHub 金鑰</label><a class="btn" href="${link}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--acc)">開啟 GitHub 建立金鑰 ↗</a><p class="gn">已預先勾好「gist」權限。Expiration 選 No expiration，按最下方 Generate token，複製 ghp_ 開頭那串。</p></div>
@@ -1132,7 +1132,7 @@ async function syncSheet(opt = {}) {
       if (e.target.closest('#syDbx')) {
         const k = $('#syKey'); if (k) { if (!k.value.trim()) return msg('請先貼上 App key'); await metaSet('dbxKey', k.value.trim()); }
         await flush(); await saveTitle(); await metaSet('dbxPending', null);
-        try { await dbxLogin(); } catch (er) { msg(er.message); } return;
+        try { if ((await dbxLogin(isStandalone())) === 'paste') { closeSheet(); syncSheet({ paste: true }); } } catch (er) { msg(er.message); } return;
       }
       if (e.target.closest('#syCodeGo')) {
         msg('登入中…');
