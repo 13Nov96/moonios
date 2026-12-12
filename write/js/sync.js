@@ -77,6 +77,13 @@ async function dbxLogin(paste) { // paste: open Dropbox in a new window and copy
   if (paste) { window.open(url, '_blank'); return 'paste'; }
   location.href = url; return 'redirect';
 }
+async function dbxAuthUrl() { // built ahead of the tap, so the link opens without being blocked as a popup
+  const key = await dbxKey(); if (!key) return '';
+  let ver = localStorage.getItem('pw-dbx-ver');
+  if (!ver || localStorage.getItem('pw-dbx-mode') !== 'paste') { ver = b64url(crypto.getRandomValues(new Uint8Array(48))); localStorage.setItem('pw-dbx-ver', ver); localStorage.setItem('pw-dbx-mode', 'paste'); }
+  const ch = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver))));
+  return 'https://www.dropbox.com/oauth2/authorize?' + new URLSearchParams({ client_id: key, response_type: 'code', code_challenge: ch, code_challenge_method: 'S256', token_access_type: 'offline' });
+}
 async function dbxToken(params) {
   const r = await fetch(DBX_API + '/oauth2/token', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: await dbxKey(), ...params }) });
   const j = await r.json().catch(() => ({}));

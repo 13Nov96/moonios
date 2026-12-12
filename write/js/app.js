@@ -1103,18 +1103,20 @@ async function restore() {
 async function syncSheet(opt = {}) {
   const link = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('純寫同步');
   const pend = await metaGet('dbxPending', null), needKey = !(await dbxKey());
+  const authUrl = needKey ? '' : await dbxAuthUrl().catch(() => '');
+  const dbxBtn = (label, pri) => authUrl ? `<a class="btn${pri ? ' pri' : ''}" id="syDbx" href="${esc(authUrl)}" target="_blank" rel="noopener" style="display:block;width:100%;box-sizing:border-box;text-align:center;text-decoration:none;margin-top:10px">${label}</a>` : `<button class="btn${pri ? ' pri' : ''}" id="syDbx" style="width:100%;margin-top:10px">${label}</button>`;
   dlg('雲端同步', body => {
     const on = S.state !== 'off';
     const passF = id => `<div class="fld"><label>同步密語（每台裝置輸入一樣的）</label><input id="${id}" type="password" placeholder="至少 6 個字" autocomplete="new-password"><p class="gn">內容會先用密語加密再上傳。忘記密語就解不開雲端資料（本機資料不受影響），建議記在密碼管理器。</p></div>`;
     let h = '';
     if (on) h += `<div class="grp"><div class="r"><span class="l">${S.kind === 'dbx' ? 'Dropbox' : 'GitHub：' + esc(S.login)}<small>${S.last ? '上次同步 ' + fmtMD(S.last) : '尚未同步'}${S.err ? ' · ' + esc(S.err) : ''}</small></span><button class="btn pri" id="syNow">立即同步</button></div></div>`;
     if (opt.code) h += `<p class="note">這個視窗拿不到登入資料。請複製下面的代碼，回到主畫面的純寫：設定 → 雲端同步 → 貼上登入代碼。</p><div class="fld"><input id="syCodeShow" value="${esc(opt.code)}" readonly></div><button class="btn pri" id="syCopy" style="width:100%">複製代碼</button>`;
-    else if (pend) h += `<div class="gt">Dropbox 已登入，最後一步</div>${passF('syDPass')}<button class="btn pri" id="syDGo" style="width:100%">完成並同步</button><p class="note" id="syMsg" style="text-align:center"></p><button class="btn" id="syDbx" style="width:100%;margin-top:10px">重新登入 Dropbox</button>`;
+    else if (pend) h += `<div class="gt">Dropbox 已登入，最後一步</div>${passF('syDPass')}<button class="btn pri" id="syDGo" style="width:100%">完成並同步</button><p class="note" id="syMsg" style="text-align:center"></p>${dbxBtn('重新登入 Dropbox', false)}<details id="syPaste" style="margin-top:10px"><summary class="note">貼上登入代碼</summary><div class="fld"><input id="syCode" placeholder="代碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="btn pri" id="syCodeGo" style="width:100%">送出代碼</button></details>`;
     else {
       h += `<div class="gt">${on ? '改用 Dropbox' : 'Dropbox'}</div><p class="note">每台裝置登入一次。資料存在你 Dropbox 的「應用程式／純寫」資料夾，先加密再上傳。</p>` +
         (needKey ? `<div class="fld"><label>Dropbox App key</label><input id="syKey" placeholder="App key" autocomplete="off" autocapitalize="off" spellcheck="false"></div>` : '') +
-        `<button class="btn pri" id="syDbx" style="width:100%">用 Dropbox 登入</button>
-        <details id="syPaste" style="margin-top:10px"${opt.paste ? ' open' : ''}><summary class="note">${opt.paste ? '在 Dropbox 頁面按「允許」，複製代碼回來貼上' : '已有登入代碼？'}</summary><div class="fld"><label>貼上登入代碼</label><input id="syCode" placeholder="代碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="btn pri" id="syCodeGo" style="width:100%">送出代碼</button></details>
+        dbxBtn('1. 用 Dropbox 登入', true) + `
+        <details id="syPaste" style="margin-top:10px"${opt.paste ? ' open' : ''}><summary class="note">2. 在 Dropbox 頁面按「允許」，複製代碼回來貼上</summary><div class="fld"><label>貼上登入代碼</label><input id="syCode" placeholder="代碼" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="btn pri" id="syCodeGo" style="width:100%">送出代碼</button></details>
         <p class="note" id="syMsg" style="text-align:center"></p>
         <details style="margin-top:14px"><summary class="note">用 GitHub 同步（舊方式）</summary>
         <div class="fld"><label>1. 建立 GitHub 金鑰</label><a class="btn" href="${link}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--acc)">開啟 GitHub 建立金鑰 ↗</a><p class="gn">已預先勾好「gist」權限。Expiration 選 No expiration，按最下方 Generate token，複製 ghp_ 開頭那串。</p></div>
@@ -1136,9 +1138,11 @@ async function syncSheet(opt = {}) {
       if (e.target.closest('#syCopy')) return copyText(opt.code);
       if (e.target.closest('#syOff')) { if (await confirmBox('關閉同步', '這台裝置的資料保留，只是不再上傳下載。雲端資料不受影響。', '關閉')) { await syncOff(); syncUI(); toast('已關閉同步'); closeSheet(); } return; }
       if (e.target.closest('#syDbx')) {
+        const pp = $('#syPaste'); if (pp) pp.open = true;
+        flush(); saveTitle();
+        if (e.target.closest('a')) return; // the link itself opens Dropbox
         const k = $('#syKey'); if (k) { if (!k.value.trim()) return msg('請先貼上 App key'); await metaSet('dbxKey', k.value.trim()); }
-        await flush(); await saveTitle(); await metaSet('dbxPending', null);
-        try { if ((await dbxLogin(true)) === 'paste') { closeSheet(); syncSheet({ paste: true }); } } catch (er) { msg(er.message); } return;
+        closeSheet(); return syncSheet({ paste: true });
       }
       if (e.target.closest('#syCodeGo')) {
         msg('登入中…');
