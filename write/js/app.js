@@ -200,18 +200,34 @@ function fitMeasure() {
   const cs = getComputedStyle(txt);
   for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingLeft', 'paddingRight', 'wordBreak', 'overflowWrap', 'whiteSpace', 'tabSize']) measure.style[p] = cs[p];
   measure.style.paddingBottom = '0px'; measure.style.width = txt.clientWidth + 'px';
+  fitGen++; padB = parseFloat(cs.paddingBottom) || 0;
 }
+let fitGen = 0, padB = 0, cy = { g: -1, pre: '', h: 0, h0: 0 };
 function measureH(v) { measure.value = v; measure.style.height = '0px'; return measure.scrollHeight; }
 function autosize() {
   if (!txt.clientWidth) return;
   if (measure.style.width !== txt.clientWidth + 'px') fitMeasure();
-  const pb = parseFloat(getComputedStyle(txt).paddingBottom) || 0;
-  txt.style.height = Math.ceil(measureH(txt.value + '\n') + pb) + 'px';
+  txt.style.height = Math.ceil(measureH(txt.value + '\n') + padB) + 'px';
   edTitle.style.height = 'auto'; edTitle.style.height = edTitle.scrollHeight + 'px';
+}
+// while typing: only grow, using the textarea's own height (no full re-measure of the whole chapter)
+function growFast() {
+  if (!txt.clientWidth) return;
+  const sh = txt.scrollHeight;
+  if (sh > txt.clientHeight + 1) txt.style.height = sh + 'px';
 }
 function caretY() { // y of caret line bottom inside scroller content
   const top = txt.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-  return top + measureH(txt.value.slice(0, txt.selectionEnd) || ' ');
+  if (measure.style.width !== txt.clientWidth + 'px') fitMeasure();
+  const v = txt.value, e = txt.selectionEnd, ps = v.lastIndexOf('\n', e - 1) + 1;
+  if (!ps) return top + measureH(v.slice(0, e) || ' ');
+  // height of everything before the caret's paragraph is cached; only the current paragraph is measured
+  const pre = v.slice(0, ps);
+  if (cy.g !== fitGen || cy.pre !== pre) {
+    if (cy.g === fitGen && cy.pre && pre.length > cy.pre.length && pre.startsWith(cy.pre)) cy = { g: fitGen, pre, h: cy.h - cy.h0 + measureH(pre.slice(cy.pre.length)), h0: cy.h0 };
+    else { const h0 = measureH(''); cy = { g: fitGen, pre, h: measureH(pre), h0 }; }
+  }
+  return top + cy.h - cy.h0 + measureH(v.slice(ps, e) || ' ');
 }
 function ensureCaret(center) {
   if (document.activeElement !== txt && !center) return;
@@ -277,10 +293,14 @@ function insertText(s, back = 0) {
   if (!exec('insertText', s)) { const a = txt.selectionStart, b = txt.selectionEnd; txt.setRangeText(s, a, b, 'end'); txt.dispatchEvent(new Event('input')); }
   if (back) { const p = txt.selectionStart - back; txt.setSelectionRange(p, p); }
 }
-txt.addEventListener('input', () => {
-  C.typedAt = now(); clearTimeout(saveT); saveT = setTimeout(() => flush(), 450);
-  autosize(); requestAnimationFrame(() => ensureCaret()); updWC();
-  if (SET.autoHide) $('#app').classList.add('focus');
+let typeRAF = 0, shrinkT, wcT;
+function wcSoon() { clearTimeout(wcT); wcT = setTimeout(updWC, 400); }
+txt.addEventListener('input', e => {
+  C.typedAt = now(); clearTimeout(saveT); saveT = setTimeout(() => flush(), 800);
+  if (!typeRAF) typeRAF = requestAnimationFrame(() => { typeRAF = 0; growFast(); ensureCaret(); });
+  if (!e.inputType || e.inputType.startsWith('delete') || e.inputType.startsWith('history')) { clearTimeout(shrinkT); shrinkT = setTimeout(autosize, 1500); }
+  wcSoon();
+  if (SET.autoHide && !$('#app').classList.contains('focus')) $('#app').classList.add('focus');
 });
 txt.addEventListener('beforeinput', e => {
   if (e.isComposing || txt.readOnly) return;
@@ -309,7 +329,11 @@ txt.addEventListener('beforeinput', e => {
 });
 txt.addEventListener('focus', () => { if (isIndentDoc() && !txt.value && !txt.readOnly) insertText('　　'); setTimeout(() => ensureCaret(), 350); });
 txt.addEventListener('blur', () => { flush(); $('#app').classList.remove('focus'); updWC(); });
-document.addEventListener('selectionchange', () => { if (document.activeElement === txt) { updWC(); if (SET.tw) requestAnimationFrame(() => ensureCaret()); } });
+document.addEventListener('selectionchange', () => {
+  if (document.activeElement !== txt) return;
+  if (txt.selectionStart !== txt.selectionEnd) updWC(); else wcSoon();
+  if (SET.tw && !typeRAF) typeRAF = requestAnimationFrame(() => { typeRAF = 0; ensureCaret(); });
+});
 edTitle.addEventListener('input', () => { autosize(); clearTimeout(titleT); titleT = setTimeout(saveTitle, 500); });
 edTitle.addEventListener('blur', saveTitle);
 edTitle.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveTitle(); txt.focus({ preventScroll: true }); txt.setSelectionRange(0, 0); if (isIndentDoc() && !txt.value) insertText('　　'); } });
@@ -702,7 +726,7 @@ async function histSheet(it) {
   if (!it) return; await flush();
   const isCur = () => C.item && C.item.id === it.id;
   const curText = async () => isCur() ? txt.value : ((await dbGet('items', it.id)) || it).text || '';
-  let hs = (await dbIdx('hist', 'itemId', it.id)).sort((a, b) => b.t - a.t);
+  delete _snapH[it.id]; let hs = (await dbIdx('hist', 'itemId', it.id)).sort((a, b) => b.t - a.t);
   const ct = await curText(), cw = wcOf(ct);
   sheetOpen('歷史版本', body => {
     body.innerHTML = `<p class="note">${esc(it.title || '未命名')} · 目前 ${fmtN(cw)} 字。寫作時每 5 分鐘、切換篇章、排版、替換與同步前都會自動存一份，最多保留 150 份。</p>

@@ -185,12 +185,16 @@ const itemsOf = async bookId => (await dbIdx('items', 'bookId', bookId));
 const live = arr => arr.filter(x => !x.del).sort((a, b) => a.order - b.order);
 
 /* history */
-async function snap(it, why) {
+const _snapH = {};
+async function snap(it, why) { // reads only history keys, not every saved version's full text
   if (!it || !it.text) return;
-  const hs = (await dbIdx('hist', 'itemId', it.id)).sort((a, b) => b.t - a.t);
-  if (hs[0] && hs[0].h === hash(it.text)) return;
-  await dbPut('hist', { id: uid(), itemId: it.id, t: now(), text: it.text, words: countWords(it.text), h: hash(it.text), why: why || '' });
-  for (const h of hs.slice(149)) await dbDel('hist', h.id);
+  const h = hash(it.text); if (_snapH[it.id] === h) return;
+  const keys = (await tx('hist', 'readonly', st => st.index('itemId').getAllKeys(it.id))).sort().reverse();
+  const last = _snapH[it.id] === undefined && keys[0] ? await dbGet('hist', keys[0]) : null;
+  if (last && last.h === h) { _snapH[it.id] = h; return; }
+  await dbPut('hist', { id: uid(), itemId: it.id, t: now(), text: it.text, words: countWords(it.text), h, why: why || '' });
+  _snapH[it.id] = h;
+  for (const k of keys.slice(149)) await dbDel('hist', k);
 }
 
 if (typeof module !== 'undefined') module.exports = { formatText, fullPunct, countBy, cnNum, orderKey, smartSort, diffLines, countWords, countChars, hash, splitChapters, cjkSpace, tidy, decideText, mergeMeta, today };
