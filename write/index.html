@@ -13,7 +13,7 @@
 <link rel="icon" href="icon-180.png">
 <title>純寫</title>
 <script>if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(function () {});</script>
-<link rel="stylesheet" href="app.css?v=9">
+<link rel="stylesheet" href="app.css?v=10">
 </head>
 <body>
 <div id="app">
@@ -29,7 +29,9 @@
   <main id="scroll">
     <div id="page">
       <textarea id="edTitle" rows="1" placeholder="標題" spellcheck="false" enterkeyhint="next"></textarea>
-      <textarea id="txt" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="開始寫作…"></textarea>
+      <div id="preTx" class="stx hidden"></div>
+      <textarea id="txt" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="開始寫作…"></textarea>
+      <div id="postTx" class="stx hidden"></div>
     </div>
   </main>
   <div id="empty" class="hidden"></div>
@@ -56,9 +58,9 @@
 <input type="file" id="fileIn" class="hidden">
 <textarea id="measure" tabindex="-1" aria-hidden="true"></textarea>
 <script src="../vendor/jszip.min.js"></script>
-<script src="js/core.js?v=9"></script>
-<script src="js/sync.js?v=9"></script>
-<script src="js/import.js?v=9"></script>
-<script src="js/app.js?v=9"></script>
+<script src="js/core.js?v=10"></script>
+<script src="js/sync.js?v=10"></script>
+<script src="js/import.js?v=10"></script>
+<script src="js/app.js?v=10"></script>
 </body>
 </html>

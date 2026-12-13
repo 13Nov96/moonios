@@ -38,6 +38,10 @@ input,textarea,select{font:inherit;color:inherit}
 @keyframes breathe{0%,100%{caret-color:var(--acc)}50%{caret-color:color-mix(in srgb,var(--acc) 8%,transparent)}}
 #edTitle::placeholder,#txt::placeholder{color:var(--sub)}
 #measure{position:fixed;left:-9999px;top:0;visibility:hidden;height:0;pointer-events:none}
+.stx{font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:var(--ls,0);color:var(--pfg);white-space:pre-wrap;overflow-wrap:break-word;margin:0;padding:0;cursor:text;-webkit-user-select:text;user-select:text}
+#postTx{padding-bottom:45vh}
+#txt.win{min-height:0;padding-bottom:0}
+#txt.winpre{min-height:0}
 #app.focus #top{opacity:0;pointer-events:none;transform:translateY(-6px)}
 #app.focus #wc{opacity:0}
 #app.ro #txt{caret-color:transparent}

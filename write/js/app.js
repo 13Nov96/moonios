@@ -25,6 +25,7 @@ const CLOSERS = new Set(Object.values(PAIRS).concat(['」', '』', '”', '’',
 let SET = { ...DEF };
 const C = { book: null, item: null, dirty: false, typedAt: 0, ro: false, fold: new Set(), drawer: false };
 const txt = $('#txt'), edTitle = $('#edTitle'), scroller = $('#scroll'), measure = $('#measure');
+const preTx = $('#preTx'), postTx = $('#postTx');
 
 /* ================= UI kit ================= */
 let toastT;
@@ -201,7 +202,60 @@ function fitMeasure() {
   for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingLeft', 'paddingRight', 'wordBreak', 'overflowWrap', 'whiteSpace', 'tabSize']) measure.style[p] = cs[p];
   measure.style.paddingBottom = '0px'; measure.style.width = txt.clientWidth + 'px';
   fitGen++; padB = parseFloat(cs.paddingBottom) || 0;
+  for (const el of [preTx, postTx]) for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'wordBreak', 'overflowWrap', 'tabSize', 'textAlign']) el.style[p] = cs[p];
 }
+/* ---------- windowed editing: long chapters keep only ~10k chars around the caret in the textarea;
+   the rest is plain text above/below, so typing never re-lays out the whole chapter ---------- */
+const WIN_ON = 16000, WIN_H = 5000, WIN_M = 900;
+const W = { hasPre: false, hasPost: false, pre: '', post: '', wcPre: 0, wcPost: 0 };
+const winOff = () => W.hasPre ? W.pre.length + 1 : 0;
+const docText = () => (W.hasPre ? W.pre + '\n' : '') + txt.value + (W.hasPost ? '\n' + W.post : '');
+const docEmpty = () => !txt.value && !W.hasPre && !W.hasPost;
+const absSel = () => { const o = winOff(); return [o + txt.selectionStart, o + txt.selectionEnd]; };
+let composing = false;
+txt.addEventListener('compositionstart', () => { composing = true; });
+txt.addEventListener('compositionend', () => { composing = false; setTimeout(winCheck, 0); });
+function setDoc(text, caret = 0) {
+  text = text || ''; caret = Math.max(0, Math.min(caret, text.length));
+  let a = 0, z = text.length;
+  if (text.length > WIN_ON) {
+    a = caret - WIN_H <= 0 ? 0 : text.lastIndexOf('\n', caret - WIN_H) + 1;
+    z = caret + WIN_H >= text.length ? text.length : text.indexOf('\n', caret + WIN_H); if (z < 0) z = text.length;
+  }
+  const hp = a > 0, ho = z < text.length, pre = hp ? text.slice(0, a - 1) : '', post = ho ? text.slice(z + 1) : '';
+  if (pre !== W.pre || hp !== W.hasPre) { W.pre = pre; W.wcPre = hp ? wcOf(pre) : 0; preTx.textContent = pre; }
+  if (post !== W.post || ho !== W.hasPost) { W.post = post; W.wcPost = ho ? wcOf(post) : 0; postTx.textContent = post; }
+  W.hasPre = hp; W.hasPost = ho;
+  preTx.classList.toggle('hidden', !hp); postTx.classList.toggle('hidden', !ho);
+  txt.classList.toggle('win', ho); txt.classList.toggle('winpre', hp);
+  txt.value = text.slice(a, z);
+  return caret - a;
+}
+function setAbsSel(a, b = a) {
+  const o = winOff();
+  if (a < o || b > o + txt.value.length || (W.hasPre && a - o < WIN_M) || (W.hasPost && o + txt.value.length - b < WIN_M)) { const st = scroller.scrollTop; setDoc(docText(), a); scroller.scrollTop = st; }
+  const o2 = winOff(); try { txt.setSelectionRange(a - o2, b - o2); } catch (e) {}
+}
+function winCheck() { // move the window when the caret gets near its edge
+  if (composing || (!W.hasPre && !W.hasPost) || document.activeElement !== txt) return;
+  const n = txt.value.length, a = txt.selectionStart, b = txt.selectionEnd;
+  if ((W.hasPre && a < WIN_M) || (W.hasPost && n - b < WIN_M) || n > WIN_H * 5) {
+    const [x, y] = absSel(), st = scroller.scrollTop; setDoc(docText(), x); scroller.scrollTop = st;
+    const o = winOff(); txt.setSelectionRange(x - o, y - o); autosize();
+  }
+}
+function tapStatic(e, post) {
+  const el = post ? postTx : preTx;
+  let off = post ? 0 : W.pre.length;
+  const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+  if (r && el.contains(r.startContainer) && r.startContainer.nodeType === 3) off = r.startOffset;
+  else if (!r && document.caretPositionFromPoint) { const q = document.caretPositionFromPoint(e.clientX, e.clientY); if (q && el.contains(q.offsetNode)) off = q.offset; }
+  const abs = post ? winOff() + txt.value.length + 1 + off : off;
+  const st = scroller.scrollTop; setDoc(docText(), abs); scroller.scrollTop = st; autosize(); scroller.scrollTop = st;
+  txt.focus({ preventScroll: true }); const o = winOff(); try { txt.setSelectionRange(abs - o, abs - o); } catch (x) {}
+}
+preTx.addEventListener('click', e => { if (!getSelection().toString()) tapStatic(e, false); });
+postTx.addEventListener('click', e => { if (!getSelection().toString()) tapStatic(e, true); });
 let fitGen = 0, padB = 0, cy = { g: -1, pre: '', h: 0, h0: 0 };
 function measureH(v) { measure.value = v; measure.style.height = '0px'; return measure.scrollHeight; }
 function autosize() {
@@ -238,8 +292,8 @@ function ensureCaret(center) {
 }
 function focusBody(end) {
   txt.focus({ preventScroll: true });
-  if (end) { const n = txt.value.length; txt.setSelectionRange(n, n); }
-  if (isIndentDoc() && !txt.value) insertText('　　');
+  if (end) { if (W.hasPost) setAbsSel(docText().length); else { const n = txt.value.length; txt.setSelectionRange(n, n); } }
+  if (isIndentDoc() && docEmpty()) insertText('　　');
   requestAnimationFrame(() => ensureCaret());
 }
 async function openItem(id, opt = {}) {
@@ -247,29 +301,29 @@ async function openItem(id, opt = {}) {
   const it = await dbGet('items', id); if (!it || it.del) return;
   if (!C.book || C.book.id !== it.bookId) { C.book = await dbGet('books', it.bookId); C.fold = new Set(await metaGet('fold:' + it.bookId, [])); }
   C.item = it; lastWords = wcOf(it.text); snapAt = now();
-  txt.value = it.text || ''; edTitle.value = it.title || '';
+  const pos = opt.keepPos ? null : await metaGet('pos:' + id, null);
+  setDoc(it.text || '', pos && pos.c != null ? pos.c : 0); edTitle.value = it.title || '';
   edTitle.placeholder = it.kind === 'note' ? '資料標題' : '標題';
   txt.readOnly = edTitle.readOnly = C.ro; $('#app').classList.toggle('ro', C.ro);
   $('#bkName').textContent = C.book.title || '未命名作品';
   showEmpty(false); updWC(); autosize();
   metaSet('last:' + it.bookId, id);
-  const pos = opt.keepPos ? null : await metaGet('pos:' + id, null);
   scroller.scrollTop = pos ? pos.s || 0 : 0;
-  if (pos && pos.c != null) try { txt.setSelectionRange(pos.c, pos.c); } catch (e) {}
+  if (pos && pos.c != null) try { const c = pos.c - winOff(); txt.setSelectionRange(c, c); } catch (e) {}
   if (C.drawer) markCur();
 }
 async function updWC() {
   const it = C.item; if (!it) { $('#wc').classList.add('hidden'); return; }
   const a = txt.selectionStart, b = txt.selectionEnd;
-  const n = wcOf(txt.value);
+  const n = W.wcPre + wcOf(txt.value) + W.wcPost;
   $('#wc').textContent = a !== b && document.activeElement === txt ? `選取 ${fmtN(wcOf(txt.value.slice(a, b)))} / ${fmtN(n)}` : `字數：${fmtN(n)}`;
   $('#wc').classList.remove('hidden');
 }
 async function flush(why) {
   clearTimeout(saveT); const it = C.item; if (!it) return;
-  const v = txt.value;
+  const v = docText();
   if (v !== it.text) {
-    const w = wcOf(v);
+    const w = W.wcPre + wcOf(txt.value) + W.wcPost;
     if (it.kind === 'ch') await addDaily(w - lastWords);
     lastWords = w;
     const cur = await dbGet('items', it.id) || it;
@@ -278,7 +332,7 @@ async function flush(why) {
     if (now() - snapAt > 5 * 60e3 || why) { snapAt = now(); await snap(cur, why || '自動'); }
     drawerSoon();
   }
-  await metaSet('pos:' + it.id, { s: scroller.scrollTop, c: txt.selectionStart });
+  await metaSet('pos:' + it.id, { s: scroller.scrollTop, c: absSel()[0] });
 }
 async function saveTitle() {
   clearTimeout(titleT); const it = C.item; if (!it) return;
@@ -293,7 +347,7 @@ function insertText(s, back = 0) {
   if (!exec('insertText', s)) { const a = txt.selectionStart, b = txt.selectionEnd; txt.setRangeText(s, a, b, 'end'); txt.dispatchEvent(new Event('input')); }
   if (back) { const p = txt.selectionStart - back; txt.setSelectionRange(p, p); }
 }
-let typeRAF = 0, shrinkT, wcT;
+let typeRAF = 0, shrinkT, wcT, winT;
 function wcSoon() { clearTimeout(wcT); wcT = setTimeout(updWC, 400); }
 txt.addEventListener('input', e => {
   C.typedAt = now(); clearTimeout(saveT); saveT = setTimeout(() => flush(), 800);
@@ -327,16 +381,16 @@ txt.addEventListener('beforeinput', e => {
     insertText('\n' + (isIndentDoc() ? '　　' : ''));
   }
 });
-txt.addEventListener('focus', () => { if (isIndentDoc() && !txt.value && !txt.readOnly) insertText('　　'); setTimeout(() => ensureCaret(), 350); });
+txt.addEventListener('focus', () => { if (isIndentDoc() && docEmpty() && !txt.readOnly) insertText('　　'); setTimeout(() => ensureCaret(), 350); });
 txt.addEventListener('blur', () => { flush(); $('#app').classList.remove('focus'); updWC(); });
 document.addEventListener('selectionchange', () => {
   if (document.activeElement !== txt) return;
-  if (txt.selectionStart !== txt.selectionEnd) updWC(); else wcSoon();
+  if (txt.selectionStart !== txt.selectionEnd) updWC(); else { wcSoon(); clearTimeout(winT); winT = setTimeout(winCheck, 120); }
   if (SET.tw && !typeRAF) typeRAF = requestAnimationFrame(() => { typeRAF = 0; ensureCaret(); });
 });
 edTitle.addEventListener('input', () => { autosize(); clearTimeout(titleT); titleT = setTimeout(saveTitle, 500); });
 edTitle.addEventListener('blur', saveTitle);
-edTitle.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveTitle(); txt.focus({ preventScroll: true }); txt.setSelectionRange(0, 0); if (isIndentDoc() && !txt.value) insertText('　　'); } });
+edTitle.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveTitle(); txt.focus({ preventScroll: true }); setAbsSel(0); if (isIndentDoc() && docEmpty()) insertText('　　'); } });
 let lastST = 0;
 scroller.addEventListener('scroll', () => { const s = scroller.scrollTop; if (s < lastST - 24 || s < 10) $('#app').classList.remove('focus'); lastST = s; }, { passive: true });
 window.addEventListener('resize', () => { fitMeasure(); autosize(); });
@@ -346,7 +400,7 @@ $('#wc').onclick = () => statsSheet();
 // keep layout above iOS keyboard
 if (window.visualViewport) {
   const vv = visualViewport, app = $('#app');
-  const fit = () => { app.style.top = vv.offsetTop + 'px'; app.style.height = vv.height + 'px'; if (document.activeElement === txt) requestAnimationFrame(() => ensureCaret()); };
+  const fit = () => { const t = vv.offsetTop + 'px', h = vv.height + 'px'; if (app.style.top !== t) app.style.top = t; if (app.style.height !== h) app.style.height = h; if (document.activeElement === txt) requestAnimationFrame(() => ensureCaret()); };
   vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit();
 }
 document.addEventListener('keydown', e => {
@@ -397,8 +451,8 @@ function qAction(k) {
   else if (k === '@redo') { keep(); exec('redo'); }
   else if (k === '@left') { keep(); const p = Math.max(0, a - 1); txt.setSelectionRange(p, p); }
   else if (k === '@right') { keep(); const p = Math.min(v.length, txt.selectionEnd + 1); txt.setSelectionRange(p, p); }
-  else if (k === '@top') { keep(); txt.setSelectionRange(0, 0); scroller.scrollTop = 0; }
-  else if (k === '@end') { keep(); txt.setSelectionRange(v.length, v.length); ensureCaret(); }
+  else if (k === '@top') { keep(); setAbsSel(0); scroller.scrollTop = 0; }
+  else if (k === '@end') { keep(); setAbsSel(docText().length); ensureCaret(); }
   else if (k === '@find') findSheet();
   else if (k === '@fmt') fmtSheet();
   else if (k === '@date') insertText(fmtDate(new Date(), 'yyyy-MM-dd'));
@@ -678,7 +732,7 @@ async function findSheet(init = {}) {
     if (!re) { fn.textContent = ''; $('#fl').innerHTML = ''; return count(); }
     if (re === 'bad') { fn.textContent = '正規表示式寫法有誤'; $('#fl').innerHTML = ''; return count(); }
     let items;
-    if (F.scope === 'ch') items = [{ ...C.item, text: txt.value }];
+    if (F.scope === 'ch') items = [{ ...C.item, text: docText() }];
     else if (F.scope === 'book') items = await bookItems(C.book);
     else { items = []; for (const b of await liveBooks()) items.push(...(await bookItems(b)).map(x => ({ ...x, _bt: b.title }))); }
     if (F.scope !== 'ch' && C.book) { const ro = await readingOrder(C.book); const ord = new Map(ro.map((x, i) => [x.id, i])); items.sort((a, c) => (a.bookId === c.bookId ? (ord.get(a.id) ?? 1e9) - (ord.get(c.id) ?? 1e9) : 0)); }
@@ -705,10 +759,10 @@ async function findSheet(init = {}) {
     if (sel.size > 20 && !(await confirmBox('確認替換', `將在 ${by.size} 篇中替換 ${sel.size} 處。替換前會自動存一個歷史版本。`, '替換'))) return;
     let n = 0;
     for (const [id, hs] of by) {
-      const cur = await dbGet('items', id); let s = C.item && C.item.id === id ? txt.value : cur.text || '';
+      const cur = await dbGet('items', id); let s = C.item && C.item.id === id ? docText() : cur.text || '';
       await snap({ ...cur, text: s }, '替換前');
       for (const h of hs.sort((a, b) => b.i - a.i)) { if (s.substr(h.i, h.len) !== h.m) continue; const rep = F.re ? h.m.replace(one, F.r) : F.r; s = s.slice(0, h.i) + rep + s.slice(h.i + h.len); n++; }
-      if (C.item && C.item.id === id) { txt.value = s; lastWords = wcOf(s); autosize(); updWC(); }
+      if (C.item && C.item.id === id) { setDoc(s, absSel()[0]); lastWords = wcOf(s); autosize(); updWC(); }
       Object.assign(cur, { text: s, words: wcOf(s), wm: SET.wc, tu: now() }); await dbPut('items', cur);
       if (C.item && C.item.id === id) C.item = cur;
     }
@@ -717,7 +771,7 @@ async function findSheet(init = {}) {
 }
 async function jumpTo(id, i, len) {
   if (!C.item || C.item.id !== id) await openItem(id, { keepPos: true });
-  txt.focus({ preventScroll: true }); txt.setSelectionRange(i, i + len);
+  txt.focus({ preventScroll: true }); setAbsSel(i, i + len); autosize();
   requestAnimationFrame(() => ensureCaret(true));
 }
 
@@ -725,7 +779,7 @@ async function jumpTo(id, i, len) {
 async function histSheet(it) {
   if (!it) return; await flush();
   const isCur = () => C.item && C.item.id === it.id;
-  const curText = async () => isCur() ? txt.value : ((await dbGet('items', it.id)) || it).text || '';
+  const curText = async () => isCur() ? docText() : ((await dbGet('items', it.id)) || it).text || '';
   delete _snapH[it.id]; let hs = (await dbIdx('hist', 'itemId', it.id)).sort((a, b) => b.t - a.t);
   const ct = await curText(), cw = wcOf(ct);
   sheetOpen('歷史版本', body => {
@@ -762,7 +816,7 @@ function histView(it, h, cur) {
       const m = e.target.closest('[data-m]'); if (m) { mode = m.dataset.m; return renderTop(); }
       if (e.target.closest('#hvRes')) {
         if (C.ro) return toast('唯讀模式中，先關閉唯讀');
-        const c = await dbGet('items', it.id); await snap({ ...c, text: C.item && C.item.id === it.id ? txt.value : c.text }, '還原前');
+        const c = await dbGet('items', it.id); await snap({ ...c, text: C.item && C.item.id === it.id ? docText() : c.text }, '還原前');
         if (C.item && C.item.id === it.id) { txt.focus({ preventScroll: true }); txt.select(); insertText(h.text); txt.blur(); await flush(); }
         else { Object.assign(c, { text: h.text, words: wcOf(h.text), wm: SET.wc, tu: now() }); await dbPut('items', c); markDirty(); }
         closeSheet(); toast('已還原，按復原鍵可撤回'); drawerSoon();
@@ -808,19 +862,19 @@ async function applyFormat(o) {
     if (o.scope === 'book') {
       const its = await bookItems(C.book); let n = 0;
       for (const it of its) {
-        const src = C.item && C.item.id === it.id ? txt.value : it.text || ''; const out = await one(src);
+        const src = C.item && C.item.id === it.id ? docText() : it.text || ''; const out = await one(src);
         const t2 = o.conv ? await convText(it.title || '', o.conv) : it.title;
         if (out === src && t2 === it.title) continue;
         await snap({ ...it, text: src }, '排版前'); n++;
-        if (C.item && C.item.id === it.id) { txt.value = out; edTitle.value = t2 || ''; lastWords = wcOf(out); autosize(); }
+        if (C.item && C.item.id === it.id) { setDoc(out, 0); edTitle.value = t2 || ''; lastWords = wcOf(out); autosize(); }
         Object.assign(it, { text: out, title: t2, words: wcOf(out), wm: SET.wc, tu: now(), u: now() }); await dbPut('items', it);
         if (C.item && C.item.id === it.id) C.item = it;
       }
       markDirty(); toast(n ? `已排版 ${n} 篇，可從各篇歷史版本還原` : '已經是整齊的了');
     } else {
-      const out = await one(txt.value);
-      if (out === txt.value) return toast('已經是整齊的了');
-      await snap({ ...C.item, text: txt.value }, '排版前');
+      const cur0 = docText(), out = await one(cur0);
+      if (out === cur0) return toast('已經是整齊的了');
+      await snap({ ...C.item, text: cur0 }, '排版前');
       txt.focus({ preventScroll: true }); txt.select(); insertText(out); txt.blur(); await flush();
       if (o.conv && edTitle.value) { edTitle.value = await convText(edTitle.value, o.conv); await saveTitle(); }
       toast('已排版，按復原鍵可撤回');
@@ -834,7 +888,7 @@ async function statsSheet() {
   await flush();
   const d = await daily(), td = d[dayKey()] || 0, goal = SET.goal || 0;
   const b = C.book, chs = b ? (await bookItems(b)).filter(x => x.kind === 'ch') : [];
-  const bw = chs.reduce((s, x) => s + itemWords(x), 0), cw = C.item ? wcOf(txt.value) : 0;
+  const bw = chs.reduce((s, x) => s + itemWords(x), 0), cw = C.item ? wcOf(docText()) : 0;
   let all = 0; for (const x of await liveBooks()) all += (await bookItems(x)).filter(y => y.kind === 'ch').reduce((s, y) => s + itemWords(y), 0);
   const days = [...Array(14)].map((_, i) => dayKey(now() - (13 - i) * 864e5)), mx = Math.max(1, ...days.map(k => d[k] || 0));
   let streak = 0; for (let i = 0; ; i++) { const k = dayKey(now() - i * 864e5); if (d[k] > 0) streak++; else if (i > 0) break; if (i > 3650) break; }
@@ -879,7 +933,7 @@ async function settingsSheet() {
     const syncV = S.state === 'off' ? '未設定' : S.state === 'bad' ? '需重新設定' : S.state === 'err' ? '同步失敗' : last ? '已同步 ' + fmtMD(last) : '已連線';
     body.innerHTML = `<div class="grp">${UI.go('look', '外觀', PAPERS[isDark() ? SET.pd : SET.pl][0] + ' · ' + FONTS[SET.font][0])}${UI.go('edit', '編輯')}${UI.go('count', '字數與目標', SET.goal ? '每日 ' + fmtN(SET.goal) : '')}${UI.go('qbar', '快捷輸入列')}</div>
       <div class="grp">${UI.go('sync', '雲端同步', syncV)}${UI.go('data', '資料（匯入、匯出、備份、回收站）')}${UI.go('pin', '密碼鎖', pin ? '開' : '關')}</div>
-      <p class="gn" style="text-align:center;margin-top:18px">純寫 v2 · 資料存在這台裝置，設定同步後加密存到你的 GitHub 私密 Gist。</p>`;
+      <p class="gn" style="text-align:center;margin-top:18px">純寫 v10 · 資料存在這台裝置，設定同步後加密存到雲端。</p>`;
     bindSet(body, id => ({ look: lookPage, edit: editPage, count: countPage, qbar: qbarPage, sync: syncSheet, data: dataPage, pin: () => { closeSheet(); pinMenu(pin); } })[id]());
   });
 }
@@ -960,7 +1014,7 @@ async function outline(b) {
   for (const v of sortedVols(b)) out.push({ vol: v.title, chs: chs.filter(x => x.volId === v.id) });
   return out;
 }
-const curText = it => (C.item && C.item.id === it.id ? txt.value : it.text) || '';
+const curText = it => (C.item && C.item.id === it.id ? docText() : it.text) || '';
 const xmlEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 const mdBody = s => (s || '').split('\n').map(l => l.replace(/^[　 ]+/, '')).filter(l => l.trim()).join('\n\n');
 async function exportItemMenu(it) {
@@ -1212,8 +1266,8 @@ $('#btnCloud').onclick = () => {
 onHold($('#btnCloud'), () => syncSheet());
 async function onPulled(bookId, ids, conflicts) {
   if (C.item && ids.includes(C.item.id) && now() - C.typedAt > 3000 && document.activeElement !== txt) {
-    const it = await dbGet('items', C.item.id); C.item = it; const pos = txt.selectionStart, st = scroller.scrollTop;
-    txt.value = it.text; edTitle.value = it.title || ''; lastWords = wcOf(it.text); autosize(); scroller.scrollTop = st; try { txt.setSelectionRange(pos, pos); } catch (e) {} updWC();
+    const it = await dbGet('items', C.item.id); C.item = it; const pos = absSel()[0], st = scroller.scrollTop;
+    setDoc(it.text, pos); edTitle.value = it.title || ''; lastWords = wcOf(it.text); autosize(); scroller.scrollTop = st; try { const c = pos - winOff(); txt.setSelectionRange(c, c); } catch (e) {} updWC();
   }
   if (conflicts.length) toast(`兩台裝置同時改了 ${conflicts.length} 篇，雲端版另存為「…（雲端衝突版）」`, 5000);
 }
