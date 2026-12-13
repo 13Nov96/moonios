@@ -137,16 +137,33 @@ async function dbxGet(path) { // -> {text, rev} | null
 async function dbxPut(path, text, mode) {
   return dbx(DBX_CT + '/2/files/upload', { arg: { path, mode, autorename: false, mute: true }, body: new TextEncoder().encode(text) });
 }
-async function dbxListBooks() {
+// all books live in one folder 純寫/<bookId>/ (older versions put them at the Dropbox top level)
+const DBX_DIR = '/純寫', dbxDir = id => DBX_DIR + '/' + id;
+async function dbxFolders(path) {
   const out = []; let j;
-  try { j = await dbx(DBX_API + '/2/files/list_folder', { json: { path: '', recursive: false } }); }
+  try { j = await dbx(DBX_API + '/2/files/list_folder', { json: { path, recursive: false } }); }
   catch (e) { if (e.code === 409 && /not_found/.test(e.sum)) return out; throw e; }
   for (;;) {
-    for (const x of j.entries) if (x['.tag'] === 'folder' && /^[\w-]+$/.test(x.name)) out.push({ id: x.name });
+    for (const x of j.entries) if (x['.tag'] === 'folder') out.push(x.name);
     if (!j.has_more) break;
     j = await dbx(DBX_API + '/2/files/list_folder/continue', { json: { cursor: j.cursor } });
   }
   return out;
+}
+let dbxMoving = null;
+function dbxMigrate() { return dbxMoving || (dbxMoving = dbxMigrateRun().catch(e => { dbxMoving = null; throw e; })); }
+async function dbxMigrateRun() { // move top-level book folders into 純寫/ before any sync, once per app start
+  const have = new Set(await dbxFolders(DBX_DIR));
+  for (const n of await dbxFolders('')) {
+    if (!/^[a-z0-9]{10,20}$/.test(n) || have.has(n)) continue;
+    try { await dbx(DBX_API + '/2/files/get_metadata', { json: { path: '/' + n + '/book.dat' } }); } catch (e) { if (e.code === 409) continue; throw e; }
+    try { await dbx(DBX_API + '/2/files/move_v2', { json: { from_path: '/' + n, to_path: dbxDir(n), autorename: false } }); }
+    catch (e) { if (e.code !== 409) throw e; }
+  }
+}
+async function dbxListBooks() {
+  await dbxMigrate();
+  return (await dbxFolders(DBX_DIR)).filter(n => /^[\w-]+$/.test(n)).map(id => ({ id }));
 }
 
 /* ---------- backends ---------- */
@@ -178,12 +195,12 @@ const BE = {
   },
   dbx: {
     async open(book) {
-      const dir = '/' + book.id, f = await dbxGet(dir + '/book.dat');
+      await dbxMigrate(); const dir = dbxDir(book.id), f = await dbxGet(dir + '/book.dat');
       return { exists: !!f, rev: f && f.rev, dat: f && f.text, read: async n => n === 'book.dat' ? (f && f.text) : ((await dbxGet(dir + '/' + n)) || {}).text ?? null };
     },
     packName: p => 'p' + p + '-' + uid().slice(0, 8) + '.dat',
     async write(h, nb, w) {
-      const dir = '/' + nb.id;
+      const dir = dbxDir(nb.id);
       for (const n in w.packs) await dbxPut(dir + '/' + n, w.packs[n], 'overwrite');
       try { await dbxPut(dir + '/book.dat', w.book, h.exists && h.rev ? { '.tag': 'update', update: h.rev } : 'add'); }
       catch (e) {
@@ -195,8 +212,8 @@ const BE = {
       return true;
     },
     list: dbxListBooks,
-    async remove(book) { try { await dbx(DBX_API + '/2/files/delete_v2', { json: { path: '/' + book.id } }); } catch (e) { if (!(e.code === 409 && /not_found/.test(e.sum))) throw e; } },
-    async first() { const bs = await dbxListBooks(); for (const b of bs) { const f = await dbxGet('/' + b.id + '/book.dat'); if (f) return { n: bs.length, dat: f.text }; } return { n: 0 }; }
+    async remove(book) { await dbxMigrate(); try { await dbx(DBX_API + '/2/files/delete_v2', { json: { path: dbxDir(book.id) } }); } catch (e) { if (!(e.code === 409 && /not_found/.test(e.sum))) throw e; } },
+    async first() { const bs = await dbxListBooks(); for (const b of bs) { const f = await dbxGet(dbxDir(b.id) + '/book.dat'); if (f) return { n: bs.length, dat: f.text }; } return { n: 0 }; }
   }
 };
 const be = () => BE[S.kind];
