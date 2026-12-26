@@ -1,4 +1,4 @@
-const V = 'purewrite-v10';
+const V = 'purewrite-v11';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png', './app.css?v=10',
   './js/core.js?v=10', './js/sync.js?v=10', './js/import.js?v=10', './js/app.js?v=10', '../vendor/jszip.min.js'];
 const LAZY = /\/vendor\/(jszip\.min\.js|sql-wasm\.(js|wasm)|opencc-full\.js)$/;

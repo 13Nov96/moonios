@@ -652,7 +652,7 @@ async function newBookFlow() {
 }
 async function bookMenu(id, at) {
   const b = await dbGet('books', id); if (!b) return;
-  const opts = [{ h: b.title }, { t: '重新命名', v: 'ren' }, { t: '封面顏色', v: 'color' }, { t: '作品簡介', v: 'desc' }, { t: '目標字數', v: 'goal' }, { t: '合併導出…', v: 'exp' }, { t: '此書回收站', v: 'bin' }, '-', { t: '刪除作品', v: 'del', warn: 1 }];
+  const opts = [{ h: b.title }, { t: '重新命名', v: 'ren' }, { t: '封面顏色', v: 'color' }, { t: '作品簡介', v: 'desc' }, { t: '目標字數', v: 'goal' }, { t: '合併導出…', v: 'exp' }, { t: '明文副本給 Claude' + (b.plain ? '（已開）' : ''), v: 'plain', ck: !!b.plain }, { t: '此書回收站', v: 'bin' }, '-', { t: '刪除作品', v: 'del', warn: 1 }];
   const r = at ? await menu(opts, at) : await pick(b.title, opts.filter(x => x.v).map(x => [x.t, x.v, x.warn ? 'warn' : '']));
   if (!r) return;
   if (r === 'ren') { const t = await ask('重新命名', '作品名稱', b.title); if (t) { b.title = t; await saveBook(b); } }
@@ -663,6 +663,13 @@ async function bookMenu(id, at) {
   if (r === 'desc') { const t = await ask('作品簡介', '簡介', b.desc || '', { multi: true }); if (t !== null) { b.desc = t; await saveBook(b); } }
   if (r === 'goal') { const t = await ask('目標字數', '這本作品預計寫多少字（0 = 不設定）', b.goal || '', { num: true }); if (t !== null) { b.goal = parseInt(t.replace(/\D/g, '')) || 0; await saveBook(b); } }
   if (r === 'exp') return exportBookMenu(b);
+  if (r === 'plain') {
+    if (!b.plain) {
+      if (S.kind !== 'dbx') return toast('要先在 設定 → 雲端同步 連上 Dropbox');
+      if (!(await confirmBox('明文副本給 Claude', '每次同步時，這本書的全文會另存一份「沒有加密」的 Markdown 到 Dropbox：純寫/_Claude/' + plainName(b.title) + '.md，讓 Claude 讀得到。加密的同步資料不變。關掉時會刪掉這份副本。', '開啟'))) return;
+    }
+    b.plain = !b.plain; await saveBook(b); toast(b.plain ? '已開啟，同步後會出現在 Dropbox 純寫/_Claude' : '已關閉，下次同步會刪掉明文副本'); autoSync();
+  }
   if (r === 'bin') return openBin(b);
   if (r === 'del') {
     if (!(await confirmBox('刪除「' + b.title + '」', '整本作品會移到回收站，可以復原。', '刪除', 'warn'))) return;
@@ -933,7 +940,7 @@ async function settingsSheet() {
     const syncV = S.state === 'off' ? '未設定' : S.state === 'bad' ? '需重新設定' : S.state === 'err' ? '同步失敗' : last ? '已同步 ' + fmtMD(last) : '已連線';
     body.innerHTML = `<div class="grp">${UI.go('look', '外觀', PAPERS[isDark() ? SET.pd : SET.pl][0] + ' · ' + FONTS[SET.font][0])}${UI.go('edit', '編輯')}${UI.go('count', '字數與目標', SET.goal ? '每日 ' + fmtN(SET.goal) : '')}${UI.go('qbar', '快捷輸入列')}</div>
       <div class="grp">${UI.go('sync', '雲端同步', syncV)}${UI.go('data', '資料（匯入、匯出、備份、回收站）')}${UI.go('pin', '密碼鎖', pin ? '開' : '關')}</div>
-      <p class="gn" style="text-align:center;margin-top:18px">純寫 v10 · 資料存在這台裝置，設定同步後加密存到雲端。</p>`;
+      <p class="gn" style="text-align:center;margin-top:18px">純寫 v11 · 資料存在這台裝置，設定同步後加密存到雲端。</p>`;
     bindSet(body, id => ({ look: lookPage, edit: editPage, count: countPage, qbar: qbarPage, sync: syncSheet, data: dataPage, pin: () => { closeSheet(); pinMenu(pin); } })[id]());
   });
 }

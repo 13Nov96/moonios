@@ -163,7 +163,7 @@ async function dbxMigrateRun() { // move top-level book folders into 純寫/ bef
 }
 async function dbxListBooks() {
   await dbxMigrate();
-  return (await dbxFolders(DBX_DIR)).filter(n => /^[\w-]+$/.test(n)).map(id => ({ id }));
+  return (await dbxFolders(DBX_DIR)).filter(n => /^[\w-]+$/.test(n) && n[0] !== '_').map(id => ({ id }));
 }
 
 /* ---------- backends ---------- */
@@ -213,6 +213,8 @@ const BE = {
     },
     list: dbxListBooks,
     async remove(book) { await dbxMigrate(); try { await dbx(DBX_API + '/2/files/delete_v2', { json: { path: dbxDir(book.id) } }); } catch (e) { if (!(e.code === 409 && /not_found/.test(e.sum))) throw e; } },
+    async plainPut(path, text) { await dbxPut(path, text, 'overwrite'); },
+    async plainDel(path) { try { await dbx(DBX_API + '/2/files/delete_v2', { json: { path } }); } catch (e) { if (!(e.code === 409 && /not_found/.test(e.sum))) throw e; } },
     async first() { const bs = await dbxListBooks(); for (const b of bs) { const f = await dbxGet(dbxDir(b.id) + '/book.dat'); if (f) return { n: bs.length, dat: f.text }; } return { n: 0 }; }
   }
 };
@@ -275,7 +277,7 @@ async function syncBook(book, onPulled) {
     // book-level meta
     const nb = { ...book };
     if (R) {
-      if ((R.u || 0) > (book.u || 0)) Object.assign(nb, { title: R.title, color: R.color, del: R.del || 0, goal: R.goal, u: R.u });
+      if ((R.u || 0) > (book.u || 0)) Object.assign(nb, { title: R.title, color: R.color, del: R.del || 0, goal: R.goal, plain: !!R.plain, u: R.u });
       if ((R.vu || 0) > (book.vu || 0)) Object.assign(nb, { vols: R.vols, vu: R.vu });
     }
 
@@ -323,8 +325,8 @@ async function syncBook(book, onPulled) {
       if (r && !r.del && r.p != null && (it.del || r.p !== it.p)) dirty.add(r.p);
     }
     const metaOut = out.map(it => ({ id: it.id, kind: it.kind, title: it.title, volId: it.volId || null, cat: it.cat || null, ext: it.ext || 'txt', ct: it.ct || 0, order: it.order, u: it.u || 0, del: it.del || 0, h: it.h, p: it.del ? null : it.p }));
-    const RB = { v: 1, id: book.id, title: nb.title, color: nb.color, goal: nb.goal || 0, del: nb.del || 0, u: nb.u || 0, vols: nb.vols || [], vu: nb.vu || 0, items: metaOut };
-    const metaChanged = !R || JSON.stringify(RB) !== JSON.stringify({ ...R, items: R.items.map(x => ({ id: x.id, kind: x.kind, title: x.title, volId: x.volId || null, cat: x.cat || null, ext: x.ext || 'txt', ct: x.ct || 0, order: x.order, u: x.u || 0, del: x.del || 0, h: x.h, p: x.p })) });
+    const RB = { v: 1, id: book.id, title: nb.title, color: nb.color, goal: nb.goal || 0, del: nb.del || 0, ...(nb.plain ? { plain: true } : {}), u: nb.u || 0, vols: nb.vols || [], vu: nb.vu || 0, items: metaOut };
+    const metaChanged = !R || JSON.stringify(RB) !== JSON.stringify({ ...R, pf: undefined, items: R.items.map(x => ({ id: x.id, kind: x.kind, title: x.title, volId: x.volId || null, cat: x.cat || null, ext: x.ext || 'txt', ct: x.ct || 0, order: x.order, u: x.u || 0, del: x.del || 0, h: x.h, p: x.p })) });
 
     if (metaChanged || dirty.size) {
       const packs = {}, npf = {};
@@ -346,13 +348,37 @@ async function syncBook(book, onPulled) {
       await dbPut('items', rec);
     }
     const curBook = await dbGet('books', book.id);
-    if (curBook && (curBook.u || 0) > t0) Object.assign(nb, { title: curBook.title, color: curBook.color, del: curBook.del, goal: curBook.goal, u: curBook.u });
+    if (curBook && (curBook.u || 0) > t0) Object.assign(nb, { title: curBook.title, color: curBook.color, del: curBook.del, goal: curBook.goal, plain: curBook.plain, u: curBook.u });
+    if (B.plainPut) try { await plainCopy(B, nb, out, R); } catch (e) { console.warn('plain copy', e); }
     nb.syncedAt = now();
     await dbPut('books', nb);
     if (onPulled && (pulled.length || conflicts.length)) onPulled(book.id, pulled, conflicts);
     return { pulled: pulled.length, conflicts };
   }
   throw new Error('雲端忙碌中，稍後再試');
+}
+
+/* opt-in plain-text copy of one book (純寫/_Claude/<書名>.md), so Claude can read it; the encrypted copy stays the real sync data */
+const PLAIN_DIR = '/純寫/_Claude';
+const plainName = t => (String(t || '未命名').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[ .]+|[ .]+$/g, '').slice(0, 80) || '未命名');
+function bookMarkdown(b, items) {
+  const by = (a, c) => (a.order || 0) - (c.order || 0);
+  const vols = (b.vols || []).slice().sort(by), vid = new Set(vols.map(v => v.id));
+  const live = items.filter(x => !x.del), chs = live.filter(x => x.kind !== 'note').sort(by), notes = live.filter(x => x.kind === 'note').sort(by);
+  const one = x => '### ' + (x.title || '未命名') + '\n\n' + (x.text || '').replace(/\s+$/, '') + '\n';
+  const L = ['# ' + (b.title || '未命名'), ''];
+  chs.filter(x => !x.volId || !vid.has(x.volId)).forEach(x => L.push(one(x)));
+  for (const v of vols) { L.push('## ' + (v.title || '未命名卷') + '\n'); chs.filter(x => x.volId === v.id).forEach(x => L.push(one(x))); }
+  if (notes.length) { L.push('## 資料\n'); notes.forEach(x => L.push(one(x))); }
+  return L.join('\n');
+}
+async function plainCopy(B, nb, out, R) {
+  if (!nb.plain || nb.del) { if (nb.plainPath || (R && R.plain)) { await B.plainDel(nb.plainPath || PLAIN_DIR + '/' + plainName(nb.title) + '.md'); nb.plainPath = null; nb.plainH = null; } return; }
+  const md = bookMarkdown(nb, out), h = hash(md), path = PLAIN_DIR + '/' + plainName(nb.title) + '.md';
+  if (h === nb.plainH && path === nb.plainPath) return;
+  await B.plainPut(path, md);
+  if (nb.plainPath && nb.plainPath !== path) await B.plainDel(nb.plainPath);
+  nb.plainPath = path; nb.plainH = h;
 }
 
 async function syncAll(onPulled) {
