@@ -940,7 +940,7 @@ async function settingsSheet() {
     const syncV = S.state === 'off' ? '未設定' : S.state === 'bad' ? '需重新設定' : S.state === 'err' ? '同步失敗' : last ? '已同步 ' + fmtMD(last) : '已連線';
     body.innerHTML = `<div class="grp">${UI.go('look', '外觀', PAPERS[isDark() ? SET.pd : SET.pl][0] + ' · ' + FONTS[SET.font][0])}${UI.go('edit', '編輯')}${UI.go('count', '字數與目標', SET.goal ? '每日 ' + fmtN(SET.goal) : '')}${UI.go('qbar', '快捷輸入列')}</div>
       <div class="grp">${UI.go('sync', '雲端同步', syncV)}${UI.go('data', '資料（匯入、匯出、備份、回收站）')}${UI.go('pin', '密碼鎖', pin ? '開' : '關')}</div>
-      <p class="gn" style="text-align:center;margin-top:18px">純寫 v11 · 資料存在這台裝置，設定同步後加密存到雲端。</p>`;
+      <p class="gn" style="text-align:center;margin-top:18px">純寫 v12 · 資料存在這台裝置，設定同步後加密存到雲端。</p>`;
     bindSet(body, id => ({ look: lookPage, edit: editPage, count: countPage, qbar: qbarPage, sync: syncSheet, data: dataPage, pin: () => { closeSheet(); pinMenu(pin); } })[id]());
   });
 }

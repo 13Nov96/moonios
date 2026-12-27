@@ -12,8 +12,8 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
 <title>純寫</title>
-<script>if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js', { scope: './' }).catch(function () {});</script>
-<link rel="stylesheet" href="app.css?v=11">
+<script>if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) { var hadSW = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', function () { if (hadSW && !window.__swr && performance.now() < 15000) { window.__swr = 1; location.reload(); } }); navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }).then(function (r) { r.update(); }).catch(function () {}); }</script>
+<link rel="stylesheet" href="app.css?v=12">
 </head>
 <body>
 <div id="app">
@@ -58,9 +58,9 @@
 <input type="file" id="fileIn" class="hidden">
 <textarea id="measure" tabindex="-1" aria-hidden="true"></textarea>
 <script src="../vendor/jszip.min.js"></script>
-<script src="js/core.js?v=11"></script>
-<script src="js/sync.js?v=11"></script>
-<script src="js/import.js?v=11"></script>
-<script src="js/app.js?v=11"></script>
+<script src="js/core.js?v=12"></script>
+<script src="js/sync.js?v=12"></script>
+<script src="js/import.js?v=12"></script>
+<script src="js/app.js?v=12"></script>
 </body>
 </html>
